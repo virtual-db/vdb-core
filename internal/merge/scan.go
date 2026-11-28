@@ -292,19 +292,25 @@ type deltaCursor struct {
 	view   *delta.Table
 	req    types.ScanRequest
 	merged bool
-	its    []*delta.Iter
+	its    []rowIter
 	cur    int
 	opened bool
 }
 
 func (c *deltaCursor) open() {
 	c.opened = true
-	if c.view == nil {
+	nw := newer(c.tx, c.d.ID, c.req.Locks)
+	if c.view == nil && nw == nil {
 		return
 	}
 	identity := c.req.Index == c.d.Identity && c.d.Identity != types.WholeRow
 	if !c.req.Ordered {
-		c.its = []*delta.Iter{c.view.RowsInRange(types.ImageRange{}, types.Forward)}
+		if c.view != nil {
+			c.its = append(c.its, c.view.RowsInRange(types.ImageRange{}, types.Forward))
+		}
+		if nw != nil {
+			c.its = append(c.its, &freshIter{it: nw.RowsInRange(types.ImageRange{}, types.Forward), view: c.view})
+		}
 		return
 	}
 	ranges := c.req.Ranges
@@ -318,12 +324,22 @@ func (c *deltaCursor) open() {
 			order[i], order[j] = order[j], order[i]
 		}
 	}
-	for _, r := range order {
+	in := func(t *delta.Table, r types.ImageRange) *delta.Iter {
 		if identity {
-			c.its = append(c.its, c.view.RowsInRange(r.Images, c.req.Dir))
-		} else {
-			c.its = append(c.its, c.view.IndexInRange(c.req.Index, r.Images, c.req.Dir))
+			return t.RowsInRange(r, c.req.Dir)
 		}
+		return t.IndexInRange(c.req.Index, r, c.req.Dir)
+	}
+	for _, r := range order {
+		var it rowIter = emptyIter{}
+		if c.view != nil {
+			it = in(c.view, r.Images)
+		}
+		if nw != nil {
+			it = &mergeIter{a: it, b: &freshIter{it: in(nw, r.Images), view: c.view},
+				idx: c.req.Index, identity: identity, forward: c.req.Dir != types.Backward}
+		}
+		c.its = append(c.its, it)
 	}
 }
 

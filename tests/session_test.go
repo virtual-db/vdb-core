@@ -759,3 +759,103 @@ func TestReadLocksProbe(t *testing.T) {
 		t.Fatalf("RangeIndexes for orders: %s", got)
 	}
 }
+
+// TestLockingReadSeesNewerRows: a locking read sees the newest committed
+// rows, including Delta rows other transactions inserted after its snapshot
+// (InnoDB). A plain read keeps the snapshot; the reader's own delete hides a
+// row the newer commit still holds.
+func TestLockingReadSeesNewerRows(t *testing.T) {
+	e := newEnv(t)
+	e.defineLocks()
+	a, b := e.session(1), e.session(2)
+	stmt(t, b, core.PerTransaction)
+	for _, id := range []int{4, 6} {
+		if res, err := b.Insert(e.users, []core.Row{row(id, "old")}, [][]core.KeyImage{images(id)}); err != nil || res[0].Err != nil {
+			t.Fatalf("insert %d: %v %v", id, err, res)
+		}
+	}
+	if err := b.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	stmt(t, a, core.PerTransaction)
+	equal(t, scanAll(t, a, e.users), "1:ann", "2:bob", "3:cid", "4:old", "6:old") // a's snapshot
+	// a deletes 6; b then updates 2 and 4, and inserts user 5 and order 13.
+	del := core.RowRef{Origin: core.OriginDelta, PK: core.Key{Image: img(6)}}
+	if err := e.api.Locks().Acquire(a, core.Resource{Table: e.users, Point: core.LockKey(nil, img(6))}, lockX, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.Delete(e.users, del); err != nil {
+		t.Fatal(err)
+	}
+	stmt(t, b, core.PerTransaction)
+	if err := b.Update(e.users, srcRef(2), row(2, "bea"), images(2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Update(e.users, core.RowRef{Origin: core.OriginDelta, PK: core.Key{Image: img(4)}}, row(4, "new"), images(4)); err != nil {
+		t.Fatal(err)
+	}
+	if res, err := b.Insert(e.users, []core.Row{row(5, "eve")}, [][]core.KeyImage{images(5)}); err != nil || res[0].Err != nil {
+		t.Fatalf("insert 5: %v %v", err, res)
+	}
+	if res, err := b.Insert(e.orders, []core.Row{row(13, "1")}, [][]core.KeyImage{{img(13), img(1)}}); err != nil || res[0].Err != nil {
+		t.Fatalf("insert order: %v %v", err, res)
+	}
+	if err := b.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	lk := &core.ReadLocks{Row: func(tb core.TableID, key core.KeyImage) error {
+		return e.api.Locks().Acquire(a, core.Resource{Table: tb, Point: key}, lockS, nil)
+	}}
+	rows := func(bt core.Batch) []string {
+		var out []string
+		for _, r := range bt.Rows {
+			out = append(out, string(r[0].B)+":"+string(r[1].B))
+		}
+		return out
+	}
+	// Plain read: the snapshot, less a's own delete.
+	equal(t, scanAll(t, a, e.users), "1:ann", "2:bob", "3:cid", "4:old")
+	// Unordered locking scan.
+	h, err := a.Scan(core.ScanRequest{Table: e.users, Columns: core.ColumnSet{0, 1}, Locks: lk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := drain(t, h.Merged(), 100)
+	h.Close()
+	equal(t, rows(got), "1:ann", "2:bea", "3:cid", "4:new", "5:eve")
+	// Ordered locking scan: the Delta cursor yields its rows in image order,
+	// forward and backward; b's version of Source row 2 comes from the Source
+	// cursor.
+	for _, dir := range []core.Direction{core.Forward, core.Backward} {
+		h, err := a.Scan(core.ScanRequest{Table: e.users, Columns: core.ColumnSet{0, 1}, Ordered: true, Dir: dir, Index: 0, Locks: lk})
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, _ := drain(t, h.Delta(), 100)
+		src, _ := drain(t, h.Source(), 100)
+		h.Close()
+		equal(t, rows(src), "1:ann", "2:bea", "3:cid")
+		want := []string{"4:new", "5:eve"}
+		if dir == core.Backward {
+			want = []string{"5:eve", "4:new"}
+		}
+		if fmt.Sprint(rows(got)) != fmt.Sprint(want) {
+			t.Fatalf("ordered %v: got %v, want %v", dir, rows(got), want)
+		}
+	}
+	// Lookup on the identity: the new row is found, a's deleted one is not.
+	k := func(i int) core.Key { return core.Key{Image: img(i), Raw: []byte(strconv.Itoa(i))} }
+	equal(t, keyRows(lookupAll(t, a, e.users, 0, []core.Key{k(5), k(6), k(4)}, core.ColumnSet{0, 1}, lk, 10), 1), "0=eve", "2=new")
+	// ByColumns: the children of user 1 include the new order 13.
+	bc := byColumnsAll(t, a, e.orders, 1, img(1), core.Row{{B: []byte("1")}}, lk)
+	var ids []string
+	for _, r := range bc.Rows {
+		ids = append(ids, string(r[0].B))
+	}
+	equal(t, ids, "10", "11", "13")
+	// Without locks, the snapshot: no order 13.
+	if bc := byColumnsAll(t, a, e.orders, 1, img(1), core.Row{{B: []byte("1")}}, nil); len(bc.Rows) != 2 {
+		t.Fatalf("plain ByColumns: %v", bc.Rows)
+	}
+}

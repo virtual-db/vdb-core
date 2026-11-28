@@ -38,13 +38,24 @@ func (m *Merge) ByColumns(tx *txn.Tx, t types.TableID, idx types.IndexID, img ty
 	}
 	c := &byColumnsCursor{m: m, tx: tx, d: d, view: view, cols: cols, values: values, want: want, lk: lk,
 		whole: d.Identity == types.WholeRow, seen: map[string]bool{}}
-	if view != nil && img != nil {
+	nw := newer(tx, t, lk)
+	if (view != nil || nw != nil) && img != nil {
 		r := types.ImageRange{Low: img, High: img, LowIncl: true, HighIncl: true}
-		if idx == d.Identity && !c.whole {
-			c.it = view.RowsInRange(r, types.Forward)
-		} else {
-			c.it = view.IndexInRange(idx, r, types.Forward)
+		identity := idx == d.Identity && !c.whole
+		in := func(tb *delta.Table) *delta.Iter {
+			if identity {
+				return tb.RowsInRange(r, types.Forward)
+			}
+			return tb.IndexInRange(idx, r, types.Forward)
 		}
+		var it rowIter = emptyIter{}
+		if view != nil {
+			it = in(view)
+		}
+		if nw != nil {
+			it = &mergeIter{a: it, b: &freshIter{it: in(nw), view: view}, idx: idx, identity: identity, forward: true}
+		}
+		c.it = it
 	}
 	c.source = hasSource(d, view)
 	return c, nil
@@ -61,7 +72,7 @@ type byColumnsCursor struct {
 	lk     *types.ReadLocks
 	whole  bool
 	seen   map[string]bool // Source keys the Delta already answered
-	it     *delta.Iter
+	it     rowIter
 	source bool
 	sc     types.SourceCursor
 	done   bool
