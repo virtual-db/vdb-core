@@ -309,6 +309,26 @@ func (tx *Tx) Latest(t types.TableID, img types.KeyImage, sk types.SourceKey) (r
 	return row, touched
 }
 
+// Newer returns the latest committed Delta of table t when a commit changed
+// it after this transaction's snapshot, or nil when the snapshot's table is
+// still the latest. A locking read iterates it beside View, because a locking
+// read sees the newest committed rows (InnoDB), including rows other
+// transactions inserted after the snapshot. Every row it yields must still be
+// locked and re-read with Latest.
+func (tx *Tx) Newer(t types.TableID) *delta.Table {
+	if tx.Ctx.View == types.ViewUncommitted {
+		return nil
+	}
+	tx.mu.Lock()
+	root := tx.root
+	tx.mu.Unlock()
+	latest := tx.m.store.Snapshot().Table(t)
+	if latest == nil || (root != nil && root.Table(t) == latest) {
+		return nil
+	}
+	return latest.Copy()
+}
+
 // ── writes ──
 
 // Apply records a Delta change in the transaction's draft.
