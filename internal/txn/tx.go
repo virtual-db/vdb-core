@@ -312,6 +312,13 @@ func (tx *Tx) Lock(r types.Resource, mode types.LockMode, wait types.WaitFunc) e
 	return tx.m.locks.Acquire(w, r, mode)
 }
 
+// LockNew is Lock that also reports whether a new lock entry was stored
+// (lock.Manager.AcquireNew).
+func (tx *Tx) LockNew(r types.Resource, mode types.LockMode, wait types.WaitFunc) (bool, error) {
+	w := lock.Waiter{Tx: tx.ID, Conn: tx.Info.ConnID, Timeout: tx.Ctx.LockWait, Killed: tx.Killed, OnWait: wait}
+	return tx.m.locks.AcquireNew(w, r, mode)
+}
+
 // Writes reports whether the transaction changed anything.
 func (tx *Tx) Writes() bool {
 	return (tx.draft != nil && !tx.draft.Empty()) || len(tx.ddl) > 0

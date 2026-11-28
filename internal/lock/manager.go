@@ -287,6 +287,15 @@ func contains(held, r types.Resource) bool {
 // ErrLockMemory, or nil when granted. A lock of a wait-only mode is not kept
 // once granted: it only waits.
 func (m *Manager) Acquire(w Waiter, r types.Resource, mode types.LockMode) error {
+	_, err := m.AcquireNew(w, r, mode)
+	return err
+}
+
+// AcquireNew is Acquire that also reports whether it stored a new entry:
+// false when the transaction already held a lock on r whose mode covers mode,
+// or when mode is wait-only. An engine uses it to release, at its isolation
+// level's rules, only a lock the read itself created.
+func (m *Manager) AcquireNew(w Waiter, r types.Resource, mode types.LockMode) (bool, error) {
 	var deadline <-chan time.Time
 	reported := false
 	for {
@@ -294,24 +303,24 @@ func (m *Manager) Acquire(w Waiter, r types.Resource, mode types.LockMode) error
 		wo := m.waitOnly(mode)
 		if !wo && m.holds(w.Tx, r, mode) {
 			m.mu.Unlock()
-			return nil
+			return false, nil
 		}
 		cs := m.conflicts(w.Tx, r, mode)
 		if len(cs) == 0 {
 			delete(m.waitFor, w.Tx)
 			if wo {
 				m.mu.Unlock()
-				return nil
+				return false, nil
 			}
 			if m.mem != nil {
 				if err := m.mem.Reserve(EntrySize, "lock"); err != nil {
 					m.mu.Unlock()
-					return err
+					return false, err
 				}
 			}
 			m.grant(w, r, mode)
 			m.mu.Unlock()
-			return nil
+			return true, nil
 		}
 		// Must wait: record the edges and look for a cycle.
 		edges := map[uint64]bool{}
@@ -330,7 +339,7 @@ func (m *Manager) Acquire(w Waiter, r types.Resource, mode types.LockMode) error
 			if victim == w.Tx {
 				delete(m.waitFor, w.Tx)
 				m.mu.Unlock()
-				return &types.Error{Code: types.ErrDeadlock, Table: r.Table, Msg: "Deadlock found when trying to get lock; try restarting transaction"}
+				return false, &types.Error{Code: types.ErrDeadlock, Table: r.Table, Msg: "Deadlock found when trying to get lock; try restarting transaction"}
 			}
 			if ch, ok := m.victims[victim]; ok {
 				select {
@@ -368,18 +377,18 @@ func (m *Manager) Acquire(w Waiter, r types.Resource, mode types.LockMode) error
 			delete(m.victims, w.Tx)
 			delete(m.waitFor, w.Tx)
 			m.mu.Unlock()
-			return &types.Error{Code: types.ErrDeadlock, Table: r.Table, Msg: "Deadlock found when trying to get lock; try restarting transaction"}
+			return false, &types.Error{Code: types.ErrDeadlock, Table: r.Table, Msg: "Deadlock found when trying to get lock; try restarting transaction"}
 		case <-deadline:
 			m.mu.Lock()
 			delete(m.waitFor, w.Tx)
 			m.timeouts++
 			m.mu.Unlock()
-			return &types.Error{Code: types.ErrLockWaitTimeout, Table: r.Table, Holder: holder, Msg: "Lock wait timeout exceeded; try restarting transaction"}
+			return false, &types.Error{Code: types.ErrLockWaitTimeout, Table: r.Table, Holder: holder, Msg: "Lock wait timeout exceeded; try restarting transaction"}
 		case <-w.Killed:
 			m.mu.Lock()
 			delete(m.waitFor, w.Tx)
 			m.mu.Unlock()
-			return &types.Error{Code: types.ErrKilled, Msg: "Query execution was interrupted"}
+			return false, &types.Error{Code: types.ErrKilled, Msg: "Query execution was interrupted"}
 		}
 	}
 }
@@ -511,6 +520,25 @@ func (m *Manager) Release(tx uint64, r types.Resource, mark types.LockMark) {
 	var drop []*entry
 	for _, e := range t.byRes[slot{r.Table, r.Index}][bytesKey(r)] {
 		if e.seq > uint64(mark) {
+			drop = append(drop, e)
+		}
+	}
+	m.releaseLocked(tx, drop)
+}
+
+// ReleaseMode is Release restricted to entries of exactly mode: the other
+// locks tx took on r, such as a write lock of the same statement, stay.
+func (m *Manager) ReleaseMode(tx uint64, r types.Resource, mode types.LockMode, mark types.LockMark) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t := m.byTx[tx]
+	if t == nil {
+		m.forget(tx) // as before: a transaction holding nothing has no edges
+		return
+	}
+	var drop []*entry
+	for _, e := range t.byRes[slot{r.Table, r.Index}][bytesKey(r)] {
+		if e.seq > uint64(mark) && e.mode == mode {
 			drop = append(drop, e)
 		}
 	}

@@ -45,6 +45,11 @@ type Locks interface {
 	Define(m LockModes)
 	// Acquire blocks until the lock is granted; wait is told the holder first.
 	Acquire(s Session, r Resource, mode LockMode, wait WaitFunc) error
+	// AcquireNew is Acquire that also reports whether it stored a new lock:
+	// false when the session already held a lock on r whose mode covers mode
+	// (Covers), or when mode is wait-only. An engine uses it to release only
+	// a lock the read itself created.
+	AcquireNew(s Session, r Resource, mode LockMode, wait WaitFunc) (bool, error)
 	// ReleaseSince drops the locks the session took after mark.
 	ReleaseSince(s Session, mark LockMark)
 	// ReleaseIf drops the session's locks for which drop returns true.
@@ -56,6 +61,10 @@ type Locks interface {
 	// Release drops the locks the session took on exactly r after mark; a
 	// lock on r held at or before mark stays (READ COMMITTED unlock_row).
 	Release(s Session, r Resource, mark LockMark)
+	// ReleaseMode is Release restricted to the locks of exactly mode, so a
+	// lock of another mode the session took on r (a write of the same
+	// statement) stays.
+	ReleaseMode(s Session, r Resource, mode LockMode, mark LockMark)
 	// RangeIndexes returns the indexes of table t on which a transaction
 	// other than the session's holds a range or whole-index lock, so an
 	// engine probes only those (and nothing when the list is empty).

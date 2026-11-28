@@ -71,6 +71,20 @@ func (l locks) Acquire(s types.Session, r types.Resource, mode types.LockMode, w
 	return ss.Lock(r, mode, wait)
 }
 
+func (l locks) AcquireNew(s types.Session, r types.Resource, mode types.LockMode, wait types.WaitFunc) (bool, error) {
+	ss, ok := s.(*session.Session)
+	if !ok {
+		return false, types.Errorf(types.ErrInternal, "lock for a session the core did not open")
+	}
+	return ss.LockNew(r, mode, wait)
+}
+
+func (l locks) ReleaseMode(s types.Session, r types.Resource, mode types.LockMode, mark types.LockMark) {
+	if ss, ok := s.(*session.Session); ok && ss.TxID() != 0 {
+		l.m.ReleaseMode(ss.TxID(), r, mode, mark)
+	}
+}
+
 func (l locks) ReleaseSince(s types.Session, mark types.LockMark) {
 	if ss, ok := s.(*session.Session); ok && ss.TxID() != 0 {
 		l.m.ReleaseSince(ss.TxID(), mark)

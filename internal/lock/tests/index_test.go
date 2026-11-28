@@ -285,3 +285,38 @@ func TestRangeIndexes(t *testing.T) {
 		t.Fatalf("after release: %s", got)
 	}
 }
+
+// TestAcquireNewAndReleaseMode: AcquireNew reports whether it stored an entry,
+// and ReleaseMode drops only the entry of one mode, so a write lock the same
+// statement took on a row survives a read's unlock (InnoDB try_unlock).
+func TestAcquireNewAndReleaseMode(t *testing.T) {
+	m := newM(nil)
+	mark := m.Mark(1)
+	if created, err := m.AcquireNew(w(1), pt("a"), X); err != nil || !created {
+		t.Fatalf("first X on a: created=%v err=%v, want a new entry", created, err)
+	}
+	if created, err := m.AcquireNew(w(1), pt("a"), S); err != nil || created {
+		t.Fatalf("S on a under X: created=%v err=%v, want covered", created, err)
+	}
+	if created, _ := m.AcquireNew(w(1), pt("a"), Ins); created {
+		t.Fatal("a wait-only mode never stores an entry")
+	}
+	m.ReleaseMode(1, pt("a"), S, mark)
+	if code(m.Acquire(w(2), pt("a"), S)) != types.ErrLockWaitTimeout {
+		t.Fatal("the X lock on a must survive a release of S")
+	}
+	if created, _ := m.AcquireNew(w(1), pt("b"), S); !created {
+		t.Fatal("S on b is new")
+	}
+	if created, _ := m.AcquireNew(w(1), pt("b"), X); !created {
+		t.Fatal("X on b over S is a new entry")
+	}
+	m.ReleaseMode(1, pt("b"), S, mark)
+	if m.Held(1) != 2 {
+		t.Fatalf("held %d, want 2 (X on a, X on b)", m.Held(1))
+	}
+	m.ReleaseMode(1, pt("b"), X, mark)
+	if err := m.Acquire(w(2), pt("b"), X); err != nil {
+		t.Fatalf("b was released: %v", err)
+	}
+}
