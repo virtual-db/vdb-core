@@ -373,6 +373,16 @@ func (s *Session) Lock(r types.Resource, mode types.LockMode, wait types.WaitFun
 	return types.AsErrorOrNil(tx.Lock(r, mode, wait))
 }
 
+// LockNew is Lock that also reports whether a new lock entry was stored.
+func (s *Session) LockNew(r types.Resource, mode types.LockMode, wait types.WaitFunc) (bool, error) {
+	tx, err := s.needTx()
+	if err != nil {
+		return false, err
+	}
+	created, err := tx.LockNew(r, mode, wait)
+	return created, types.AsErrorOrNil(err)
+}
+
 // TxID returns the open transaction's id, or 0.
 func (s *Session) TxID() uint64 {
 	if s.tx == nil || s.tx.Done() {

@@ -39,6 +39,7 @@ func (m *Merge) Lookup(tx *txn.Tx, t types.TableID, idx types.IndexID, keys []ty
 		found:  make([]bool, len(keys)),
 	}
 	c.identity = idx == d.Identity && !c.whole
+	c.newer = newer(tx, t, lk)
 	c.source = hasSource(d, view)
 	if c.source && view != nil && d.ShadowsNeeded() && view.Len()+int(view.State.TouchedN) > 0 {
 		c.shadows = view.ShadowImages()
@@ -64,9 +65,10 @@ type lookupCursor struct {
 
 	// Delta phase.
 	ki       int
-	it       *delta.Iter
+	it       rowIter
 	answered bool
-	pending  []int // keys the Delta did not decide
+	newer    *delta.Table // locking reads: the newer committed Delta
+	pending  []int        // keys the Delta did not decide
 
 	// Source phase.
 	pi    int     // next position in pending
@@ -150,25 +152,45 @@ func (c *lookupCursor) step(maxRows int) error {
 
 func (c *lookupCursor) deltaStep(maxRows int) error {
 	k := c.keys[c.ki]
-	if c.view == nil {
+	if c.view == nil && c.newer == nil {
 		return c.endKey(false)
 	}
 	if c.identity {
 		answered := false
-		if r, ok := c.view.Get(k.Image); ok {
+		var r *delta.DeltaRow
+		if c.view != nil {
+			if dr, ok := c.view.Get(k.Image); ok {
+				r = dr
+			} else if c.view.TouchedByImage(k.Image) {
+				answered = true
+			}
+		}
+		if r == nil && !answered && c.newer != nil {
+			if dr, ok := c.newer.Get(k.Image); ok && fresh(c.view, dr) {
+				r = dr
+			}
+		}
+		if r != nil {
 			n := len(c.out.Rows)
 			if err := c.m.addDelta(c.tx, c.d, &c.out, r, uint32(c.ki), c.cols, c.lk, c.whole); err != nil {
 				return err
 			}
 			c.found[c.ki] = len(c.out.Rows) > n
 			answered = true
-		} else if c.view.TouchedByImage(k.Image) {
-			answered = true
 		}
 		return c.endKey(answered)
 	}
 	if c.it == nil {
-		c.it = c.view.IndexInRange(c.idx, types.ImageRange{Low: k.Image, High: k.Image, LowIncl: true, HighIncl: true}, types.Forward)
+		rng := types.ImageRange{Low: k.Image, High: k.Image, LowIncl: true, HighIncl: true}
+		var it rowIter = emptyIter{}
+		if c.view != nil {
+			it = c.view.IndexInRange(c.idx, rng, types.Forward)
+		}
+		if c.newer != nil {
+			it = &mergeIter{a: it, b: &freshIter{it: c.newer.IndexInRange(c.idx, rng, types.Forward), view: c.view},
+				idx: c.idx, forward: true}
+		}
+		c.it = it
 		c.answered = false
 	}
 	for len(c.out.Rows) < maxRows {
