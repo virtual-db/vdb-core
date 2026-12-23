@@ -36,7 +36,7 @@ func (m *Merge) ByColumns(tx *txn.Tx, t types.TableID, idx types.IndexID, img ty
 		return nil, err
 	}
 	c := &byColumnsCursor{m: m, tx: tx, d: d, view: view, cols: cols, values: values, want: want, lk: lk,
-		whole: d.Identity == types.WholeRow, seen: map[string]bool{}}
+		whole: d.Identity == types.WholeRow, seen: map[string]bool{}, dropped: map[string]uint32{}}
 	if view != nil && img != nil {
 		r := types.ImageRange{Low: img, High: img, LowIncl: true, HighIncl: true}
 		if idx == d.Identity && !c.whole {
@@ -66,7 +66,10 @@ type byColumnsCursor struct {
 	it     types.RowIter
 	source bool
 	sc     types.SourceCursor
-	done   bool
+	// Per copy of a row, how many the Delta hides were dropped so far
+	// (tables without a usable key).
+	dropped map[string]uint32
+	done    bool
 }
 
 func (c *byColumnsCursor) Close() error {
@@ -141,7 +144,7 @@ func (c *byColumnsCursor) Next(maxRows, maxBytes int) (types.Batch, error) {
 		if len(sr.Rows) == 0 {
 			break
 		}
-		b, _, ferr := c.m.filterSourceIdx(c.tx, c.d, c.view, sr, c.want, c.lk, c.whole, nil)
+		b, _, ferr := c.m.filterSourceIdx(c.tx, c.d, c.view, sr, c.want, c.lk, c.whole, c.dropped)
 		if ferr != nil {
 			c.Close()
 			return types.Batch{}, ferr

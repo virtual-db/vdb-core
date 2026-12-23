@@ -77,6 +77,9 @@ type lookupCursor struct {
 	fan   [][]int // per key asked of the Source: the original key indexes with that value
 	sc    types.SourceCursor
 	scEnd bool
+	// Per copy of a row, how many the Delta hides were dropped from sc so
+	// far (tables without a usable key).
+	dropped map[string]uint32
 
 	out  types.Batch // rows ready to return
 	done bool
@@ -258,7 +261,7 @@ func (c *lookupCursor) openBatch() error {
 	if err != nil {
 		return &types.Error{Code: types.ErrSource, Table: c.d.ID, Msg: err.Error()}
 	}
-	c.sc, c.scEnd = sc, false
+	c.sc, c.scEnd, c.dropped = sc, false, map[string]uint32{}
 	return nil
 }
 
@@ -280,7 +283,7 @@ func (c *lookupCursor) sourceStep(maxRows int) error {
 		}
 		return nil
 	}
-	fb, orig, ferr := c.m.filterSourceIdx(c.tx, c.d, c.view, sr, c.cols, c.lk, c.whole, nil)
+	fb, orig, ferr := c.m.filterSourceIdx(c.tx, c.d, c.view, sr, c.cols, c.lk, c.whole, c.dropped)
 	if ferr != nil {
 		return ferr
 	}
