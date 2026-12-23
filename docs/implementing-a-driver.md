@@ -9,6 +9,7 @@ the reference: one `Driver` built from its `Config` and the core's `DriverAPI`.
 |---|---|
 | `Server` | `Run` starts the engine and blocks; `Stop` stops it. Register with `UseDriver`. |
 | `SourceProvider` (optional) | `Source()` returns the `Source`: `SourceSnapshot` and `SourceCursor` read the Source inside a consistent snapshot (paged scans, key lookups, existence checks, the count, rows by column values). Detected by `UseDriver`. |
+| `StorageProvider` (optional) | `Storage()` returns the `Storage` that keeps the changed rows, for an engine whose own database server stores them. Detected by `UseDriver`. Without it the core keeps them in memory (see [delta-store.md](delta-store.md)). |
 | `MemoryProber` (optional) | `MemoryProbe()` returns the resident memory of every process to count against the memory ceiling. Detected by `UseDriver`. |
 | `RowProvider` | Rows of a provided table (VDB for MySQL's `vdb` schema), registered with `Catalog().Provide`. |
 

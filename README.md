@@ -4,7 +4,7 @@
 
 The engine-agnostic core of VirtualDB: the Delta (copy-on-write B-trees of rows, touched Source keys and index entries), the merge with the Source, uniqueness and writes over key images, transactions with savepoints and snapshot timing, the engine-neutral catalog of record, change sets for persistence, and the memory limit, plus the pipelines, event bus and plugin host. It holds only what any database engine could use: it never sees SQL, keys are sort images, values are opaque bytes, and locks, isolation rules, foreign keys and auto-increment belong to the engine.
 
-An **engine** implements `Server` (and, optionally, `SourceProvider` and `MemoryProber`), opens a `Session` per database connection through `DriverAPI`, and is started by `Run`. VDB for MySQL's engine is [`vdb-mysql-engine`](https://github.com/virtual-db/vdb-mysql-engine), assembled into the image by [`vdb-mysql`](https://github.com/virtual-db/vdb-mysql).
+An **engine** implements `Server` (and, optionally, `SourceProvider`, `StorageProvider` and `MemoryProber`), opens a `Session` per database connection through `DriverAPI`, and is started by `Run`. VDB for MySQL's engine is [`vdb-mysql-engine`](https://github.com/virtual-db/vdb-mysql-engine), assembled into the image by [`vdb-mysql`](https://github.com/virtual-db/vdb-mysql).
 
 ---
 
@@ -21,7 +21,7 @@ An **engine** implements `Server` (and, optionally, `SourceProvider` and `Memory
 app := core.New(core.Config{PluginDir: "plugins"})
 
 api := app.DriverAPI()
-srv := myengine.NewDriver(cfg, api) // implements Server; SourceProvider and MemoryProber if it has them
+srv := myengine.NewDriver(cfg, api) // implements Server; SourceProvider, StorageProvider and MemoryProber if it has them
 
 app.
     UseDriver(srv).
@@ -57,7 +57,7 @@ log.Fatal(app.Run())
 |---|---|
 | `New(cfg Config) *App` | Construct and initialise the framework. |
 | `DriverAPI() DriverAPI` | Get the framework's `DriverAPI` bridge. Call before `UseDriver`. |
-| `UseDriver(s Server) *App` | Register the engine. If it also implements `SourceProvider` or `MemoryProber`, its Source and memory probe are registered too. Must be called before `Run`. |
+| `UseDriver(s Server) *App` | Register the engine. If it also implements `SourceProvider`, `StorageProvider` or `MemoryProber`, its Source, storage and memory probe are registered too. Must be called before `Run`. |
 | `HasHandlers(point string) bool` | Whether anything other than a built-in handler is attached to a point. |
 | `Attach(point string, priority int, fn PointFunc) *App` | Register a handler at a pipeline point. Panics on unknown point or after `Run`. |
 | `Subscribe(event string, fn EventFunc) *App` | Register an event subscriber. Panics after `Run`. |
@@ -82,6 +82,7 @@ type Server interface {
 // Optional, on the same value: the Source the merge reads, and the resident
 // memory to count against the memory ceiling (docs/implementing-a-driver.md).
 type SourceProvider interface { Source() Source }
+type StorageProvider interface { Storage() Storage }
 type MemoryProber interface { MemoryProbe() (rss uint64, err error) }
 
 // Implemented by the core. The engine opens one Session per database connection.

@@ -59,7 +59,6 @@ type App struct {
 	global framework.GlobalContext
 
 	catalog  *catalog.Catalog
-	store    *delta.Store
 	txn      *txn.Manager
 	seq      *changelog.Sequence
 	mem      *memory.Guard
@@ -80,8 +79,9 @@ type App struct {
 	mu          sync.Mutex
 }
 
-// New builds, in order: the pipeline and bus, the catalog, the Delta store,
-// the memory guard, the transaction manager, the change log, the merge and the writer, then the DriverAPI; then declares pipelines
+// New builds, in order: the pipeline and bus, the catalog, the memory guard,
+// the transaction manager with the storage of changed rows, the change
+// log, the merge and the writer, then the DriverAPI; then declares pipelines
 // and events and registers the built-in handler groups.
 func New(cfg Config) *App {
 	app := &App{cfg: cfg}
@@ -90,16 +90,15 @@ func New(cfg Config) *App {
 	app.bus = framework.NewBus(&app.global)
 
 	app.catalog = catalog.New()
-	app.store = delta.NewStore()
 	app.mem = memory.New(memory.Config{
 		Reserve: cfg.MemoryReserve, DeltaMaxBytes: cfg.DeltaMaxBytes,
-		DeltaBytes: app.store.Bytes,
+		DeltaBytes: func() uint64 { return app.txn.Storage().Bytes() },
 		OnRefusal: func(kind string, limit uint64) {
 			app.bus.Emit(points.EventLimitReached, payloads.LimitReachedPayload{Limit: kind, Value: limit})
 		},
 	})
 	app.seq = &changelog.Sequence{}
-	app.txn = txn.New(app.store, app.catalog, app.seq)
+	app.txn = txn.New(delta.NewStore(), app.catalog, app.seq)
 	app.merge = merge.New(merge.Config{CountDeclineKeys: cfg.CountDeclineKeys, KeyBatch: cfg.LookupBatch}, merge.Hooks{})
 	app.writer = write.New(app.mem, app.merge)
 	app.clients = session.NewClients()

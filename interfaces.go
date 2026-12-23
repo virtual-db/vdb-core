@@ -51,6 +51,13 @@ type SourceProvider interface {
 	Source() Source
 }
 
+// StorageProvider is implemented by a Server whose own database server keeps
+// the changed rows. UseDriver installs its Storage; without one, the core
+// keeps them in this process.
+type StorageProvider interface {
+	Storage() Storage
+}
+
 // MemoryProber is implemented by a Server that runs processes besides this
 // one. UseDriver hands its probe to the memory guard; without one, the guard
 // measures this process only.

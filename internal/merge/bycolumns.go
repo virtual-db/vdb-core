@@ -10,7 +10,6 @@ package merge
 import (
 	"io"
 
-	"github.com/virtual-db/vdb-core/internal/delta"
 	"github.com/virtual-db/vdb-core/internal/txn"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
@@ -32,30 +31,22 @@ func (m *Merge) ByColumns(tx *txn.Tx, t types.TableID, idx types.IndexID, img ty
 	if d.Kind == types.Provided {
 		return nil, &types.Error{Code: types.ErrRefused, Table: t, Msg: "provided tables are read by scans only"}
 	}
-	view, err := tx.View(t)
+	view, err := tx.View(t, locking(lk))
 	if err != nil {
 		return nil, err
 	}
 	c := &byColumnsCursor{m: m, tx: tx, d: d, view: view, cols: cols, values: values, want: want, lk: lk,
-		whole: d.Identity == types.WholeRow, seen: map[string]bool{}}
-	nw := newer(tx, t, lk)
-	if (view != nil || nw != nil) && img != nil {
+		whole: d.Identity == types.WholeRow, seen: map[string]bool{}, dropped: map[string]uint32{}}
+	if view != nil && img != nil {
 		r := types.ImageRange{Low: img, High: img, LowIncl: true, HighIncl: true}
-		identity := idx == d.Identity && !c.whole
-		in := func(tb *delta.Table) *delta.Iter {
-			if identity {
-				return tb.RowsInRange(r, types.Forward)
-			}
-			return tb.IndexInRange(idx, r, types.Forward)
+		if idx == d.Identity && !c.whole {
+			c.it, err = view.ByIdentity(r, types.Forward)
+		} else {
+			c.it, err = view.ByIndex(idx, r, types.Forward)
 		}
-		var it rowIter = emptyIter{}
-		if view != nil {
-			it = in(view)
+		if err != nil {
+			return nil, err
 		}
-		if nw != nil {
-			it = &mergeIter{a: it, b: &freshIter{it: in(nw), view: view}, idx: idx, identity: identity, forward: true}
-		}
-		c.it = it
 	}
 	c.source = hasSource(d, view)
 	return c, nil
@@ -65,17 +56,20 @@ type byColumnsCursor struct {
 	m      *Merge
 	tx     *txn.Tx
 	d      *types.TableDef
-	view   *delta.Table
+	view   types.StoredTable
 	cols   types.ColumnSet
 	values types.Row
 	want   types.ColumnSet
 	lk     *types.ReadLocks
 	whole  bool
 	seen   map[string]bool // Source keys the Delta already answered
-	it     rowIter
+	it     types.RowIter
 	source bool
 	sc     types.SourceCursor
-	done   bool
+	// Per copy of a row, how many the Delta hides were dropped so far
+	// (tables without a usable key).
+	dropped map[string]uint32
+	done    bool
 }
 
 func (c *byColumnsCursor) Close() error {
@@ -97,26 +91,23 @@ func (c *byColumnsCursor) Next(maxRows, maxBytes int) (types.Batch, error) {
 	}
 	var out types.Batch
 	for c.it != nil && len(out.Rows) < maxRows {
-		dr := c.it.Next()
-		if dr == nil {
+		row, err := c.it.Next()
+		if err != nil {
+			c.Close()
+			return types.Batch{}, err
+		}
+		if row == nil {
 			c.it.Close()
 			c.it = nil
 			break
 		}
-		row := dr
-		if c.lk != nil && c.lk.Row != nil {
-			if err := c.lk.Row(c.d.ID, types.LockKey(dr.SourceKey, dr.Image)); err != nil {
+		if locking(c.lk) {
+			if row, err = lockStored(c.tx, c.d.ID, row, c.lk); err != nil {
 				c.Close()
 				return types.Batch{}, err
 			}
-			latest, _ := c.tx.Latest(c.d.ID, dr.Image, nil)
-			if latest == nil {
+			if row == nil {
 				continue
-			}
-			row = latest
-			if err := probe(c.lk, c.d.ID, row.Row, nil); err != nil {
-				c.Close()
-				return types.Batch{}, err
 			}
 		}
 		out.Rows = append(out.Rows, types.Project(row.Row, c.want))
@@ -153,7 +144,7 @@ func (c *byColumnsCursor) Next(maxRows, maxBytes int) (types.Batch, error) {
 		if len(sr.Rows) == 0 {
 			break
 		}
-		b, _, ferr := c.m.filterSourceIdx(c.tx, c.d, c.view, sr, c.want, c.lk, c.whole, nil)
+		b, _, ferr := c.m.filterSourceIdx(c.tx, c.d, c.view, sr, c.want, c.lk, c.whole, c.dropped)
 		if ferr != nil {
 			c.Close()
 			return types.Batch{}, ferr
