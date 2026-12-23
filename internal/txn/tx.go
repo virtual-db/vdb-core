@@ -6,7 +6,6 @@ package txn
 // Package txn — tx.go
 
 import (
-	"github.com/virtual-db/vdb-core/internal/lock"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
 
@@ -58,8 +57,8 @@ func (tx *Tx) End() {
 	}
 }
 
-// StmtRollback undoes the statement. It releases no lock: whether the
-// statement's locks go too is the engine's rule (Locks.ReleaseSince).
+// StmtRollback undoes the statement. Whether the statement's locks go too is
+// the engine's rule.
 func (tx *Tx) StmtRollback() error {
 	if tx.stmt == nil {
 		return nil
@@ -228,33 +227,20 @@ func (tx *Tx) Stage(c types.CatalogChange) { tx.ddl = append(tx.ddl, c) }
 // Staged returns the staged DDL changes.
 func (tx *Tx) Staged() []types.CatalogChange { return tx.ddl }
 
-// Lock takes a lock for this transaction in the lock table.
-func (tx *Tx) Lock(r types.Resource, mode types.LockMode, wait types.WaitFunc) error {
-	w := lock.Waiter{Tx: tx.ID, Conn: tx.Info.ConnID, Timeout: tx.Ctx.LockWait, Killed: tx.Killed, OnWait: wait}
-	return tx.m.locks.Acquire(w, r, mode)
-}
-
-// LockNew is Lock that also reports whether a new lock entry was stored
-// (lock.Manager.AcquireNew).
-func (tx *Tx) LockNew(r types.Resource, mode types.LockMode, wait types.WaitFunc) (bool, error) {
-	w := lock.Waiter{Tx: tx.ID, Conn: tx.Info.ConnID, Timeout: tx.Ctx.LockWait, Killed: tx.Killed, OnWait: wait}
-	return tx.m.locks.AcquireNew(w, r, mode)
-}
-
 // Wrote reports whether the transaction changed anything.
 func (tx *Tx) Wrote() bool { return len(tx.writes) > 0 || len(tx.ddl) > 0 }
 
 // Done reports whether the transaction has ended.
 func (tx *Tx) Done() bool { return tx.done }
 
-// Rollback discards the writes, releases every lock and closes the Source snapshot.
+// Rollback discards the writes, tells the engine and closes the Source snapshot.
 func (tx *Tx) Rollback() {
 	if tx.done {
 		return
 	}
 	tx.done = true
 	tx.st.End()
-	tx.m.locks.ReleaseAll(tx.ID)
+	tx.m.ended(tx.ID)
 	tx.dropPair()
 }
 

@@ -100,7 +100,6 @@ type StmtContext struct {
 	Database string
 	Snapshot SnapshotScope
 	View     ReadView
-	LockWait time.Duration
 	Eval     EvalContext
 	ReadOnly bool
 	Digest   string
@@ -264,38 +263,6 @@ type RowProvider interface {
 	Rows(s SessionInfo, cols ColumnSet) (Cursor, error)
 }
 
-// ── Locks (doc 04 §3) ──
-
-// LockMode is a lock mode the engine defines.
-type LockMode uint8
-
-// Resource is what a lock covers: one key image (Point), one range of images
-// (Range), or a whole index (Whole), within (Table, Index).
-type Resource struct {
-	Table TableID
-	Index IndexID
-	Point KeyImage
-	Range *ImageRange
-	Whole bool
-}
-
-// LockModes is the engine's definition of its lock modes. Conflicts is asked
-// only about overlapping resources held by other transactions. Covers reports
-// whether a held lock on the same resource makes a wanted one unnecessary
-// (nil: only the same mode). WaitOnly modes are waited for but not kept.
-type LockModes struct {
-	Names     []string
-	Conflicts func(held, wanted LockMode, heldRes, wantedRes Resource) bool
-	Covers    func(held, wanted LockMode) bool
-	WaitOnly  func(m LockMode) bool
-}
-
-// LockMark is a position in a session's list of held locks.
-type LockMark uint64
-
-// WaitFunc is told the connection id of a lock holder before a call blocks.
-type WaitFunc func(holder uint64)
-
 // ── Errors (doc 03 §3.6) ──
 
 // ErrorCode classifies a core error.
@@ -381,15 +348,6 @@ type DeltaStats struct {
 	Bytes  uint64
 	Tables []TableStats
 	Seq    uint64
-}
-
-// LockStats are the lock manager's counters.
-type LockStats struct {
-	Entries   uint64
-	Bytes     uint64
-	Waits     uint64
-	Deadlocks uint64
-	Timeouts  uint64
 }
 
 // MemoryStats are the memory guard's readings.

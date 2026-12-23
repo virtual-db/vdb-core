@@ -9,13 +9,20 @@ package types
 type DriverAPI interface {
 	// Sessions: one per client connection that touches a VDB table.
 	OpenSession(info SessionInfo) (Session, error)
-	// Kill ends any lock wait of the connection and marks its session killed.
+	// Kill marks the connection's session killed and closes the channel
+	// Session.Transaction returned, which ends the engine's waits.
 	Kill(connID uint64)
 
 	// Catalog of record.
 	Catalog() Catalog
-	// Locks is the lock table; the engine decides what to lock and when.
-	Locks() Locks
+	// OnTransactionEnd installs the engine's one hook on the end of every
+	// transaction, by commit or rollback, whoever ended it. It runs after a
+	// commit's changes became visible and before the Source snapshot closes:
+	// where the engine drops the transaction's locks. Called before Run.
+	OnTransactionEnd(fn func(tx uint64))
+	// Reserve asks the memory limit for room for n more bytes the engine
+	// keeps for its clients. kind names them ("lock") in vdb.limit.reached.
+	Reserve(n int, kind string) error
 
 	// Client connections and statements, as the engine observes them.
 	ConnectionOpened(connID uint64, account, addr string) error
@@ -25,7 +32,6 @@ type DriverAPI interface {
 
 	// Status for the vdb schema and metrics.
 	DeltaStats() DeltaStats
-	LockStats() LockStats
 	MemoryStats() MemoryStats
 	// Delta returns a stable read of the committed Delta (vdb.delta_sql).
 	Delta() DeltaReader
@@ -36,43 +42,6 @@ type DriverAPI interface {
 	// HasHandlers reports whether anything besides the built-in handlers is
 	// attached to a point.
 	HasHandlers(point string) bool
-}
-
-// Locks is the lock table (implementation plan doc 04 §3). Define is called
-// once, before Run; the other calls take and drop locks for a session's open
-// transaction.
-type Locks interface {
-	Define(m LockModes)
-	// Acquire blocks until the lock is granted; wait is told the holder first.
-	Acquire(s Session, r Resource, mode LockMode, wait WaitFunc) error
-	// AcquireNew is Acquire that also reports whether it stored a new lock:
-	// false when the session already held a lock on r whose mode covers mode
-	// (Covers), or when mode is wait-only. An engine uses it to release only
-	// a lock the read itself created.
-	AcquireNew(s Session, r Resource, mode LockMode, wait WaitFunc) (bool, error)
-	// ReleaseSince drops the locks the session took after mark.
-	ReleaseSince(s Session, mark LockMark)
-	// ReleaseIf drops the session's locks for which drop returns true.
-	ReleaseIf(s Session, drop func(r Resource, mode LockMode) bool)
-	// Covered reports whether the session already holds a range or
-	// whole-index lock containing r in a mode that covers mode (Covers), so a
-	// lock on r would add nothing.
-	Covered(s Session, r Resource, mode LockMode) bool
-	// Release drops the locks the session took on exactly r after mark; a
-	// lock on r held at or before mark stays (READ COMMITTED unlock_row).
-	Release(s Session, r Resource, mark LockMark)
-	// ReleaseMode is Release restricted to the locks of exactly mode, so a
-	// lock of another mode the session took on r (a write of the same
-	// statement) stays.
-	ReleaseMode(s Session, r Resource, mode LockMode, mark LockMark)
-	// ReleaseModeSince drops the locks of the session with the given mode
-	// that were acquired after mark. Used to release interval locks at
-	// READ COMMITTED statement end while keeping record locks on modified rows.
-	ReleaseModeSince(s Session, mode LockMode, mark LockMark)
-	// RangeIndexes returns the indexes of table t on which a transaction
-	// other than the session's holds a range or whole-index lock, so an
-	// engine probes only those (and nothing when the list is empty).
-	RangeIndexes(s Session, t TableID) []IndexID
 }
 
 // Session is one client connection's view of the core. Used by one goroutine
@@ -87,8 +56,12 @@ type Session interface {
 	Savepoint(name string) error
 	RollbackTo(name string) error
 	Release(name string) error
-	// LockMark is the position in the session's lock list, for ReleaseSince.
-	LockMark() LockMark
+	// Transaction returns the open transaction's id, opening one when none is
+	// open, and a channel that closes when the session is killed. A larger id
+	// is a younger transaction; no id is 0 or used twice.
+	Transaction() (id uint64, killed <-chan struct{}, err error)
+	// TxID returns the open transaction's id, or 0.
+	TxID() uint64
 
 	Scan(req ScanRequest) (ScanHandle, error)
 	// Lookup answers keys on index idx as a cursor (see LookupCursor).

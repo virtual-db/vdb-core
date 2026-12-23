@@ -2,7 +2,7 @@
 
 `github.com/virtual-db/vdb-core`
 
-The engine-agnostic core of VirtualDB: the Delta (copy-on-write B-trees of rows, touched Source keys and index entries), the merge with the Source, uniqueness and writes over key images, transactions with savepoints and snapshot timing, a lock table with waits, timeouts, deadlock detection and lock memory over resources and modes the engine defines, the engine-neutral catalog of record, change sets for persistence, and the memory limit, plus the pipelines, event bus and plugin host. It holds only what any database engine could use: it never sees SQL, keys are sort images, values are opaque bytes, and lock kinds, isolation rules, foreign keys and auto-increment belong to the engine.
+The engine-agnostic core of VirtualDB: the Delta (copy-on-write B-trees of rows, touched Source keys and index entries), the merge with the Source, uniqueness and writes over key images, transactions with savepoints and snapshot timing, the engine-neutral catalog of record, change sets for persistence, and the memory limit, plus the pipelines, event bus and plugin host. It holds only what any database engine could use: it never sees SQL, keys are sort images, values are opaque bytes, and locks, isolation rules, foreign keys and auto-increment belong to the engine.
 
 An **engine** implements `Server` (and, optionally, `SourceProvider`, `StorageProvider` and `MemoryProber`), opens a `Session` per database connection through `DriverAPI`, and is started by `Run`. VDB for MySQL's engine is [`vdb-mysql-engine`](https://github.com/virtual-db/vdb-mysql-engine), assembled into the image by [`vdb-mysql`](https://github.com/virtual-db/vdb-mysql).
 
@@ -90,13 +90,13 @@ type DriverAPI interface {
     OpenSession(info SessionInfo) (Session, error)
     Kill(connID uint64)
     Catalog() Catalog
-    Locks() Locks // the lock table: Define(modes), Acquire, AcquireNew, ReleaseSince, ReleaseIf, Covered, Release, ReleaseMode
+    OnTransactionEnd(fn func(tx uint64)) // where the engine drops the transaction's locks
+    Reserve(n int, kind string) error    // room under the memory limit
     ConnectionOpened(connID uint64, account, addr string) error
     ConnectionClosed(connID uint64, account, addr string)
     QueryReceived(connID uint64, query, database string) (string, error)
     QueryCompleted(connID uint64, q QueryInfo)
     DeltaStats() DeltaStats
-    LockStats() LockStats
     MemoryStats() MemoryStats
     Delta() DeltaReader
     Transforms() []string
@@ -105,7 +105,7 @@ type DriverAPI interface {
 }
 
 // Session: statements, transactions and savepoints; Scan, Lookup, ByColumns, Count;
-// Insert, Update, Delete, Truncate, DeleteAll; staged DDL; LockMark; End.
+// Insert, Update, Delete, Truncate, DeleteAll; staged DDL; Transaction, TxID; End.
 // See types.go and internal/types/api.go for every signature.
 ```
 

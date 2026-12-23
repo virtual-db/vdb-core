@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	core "github.com/virtual-db/vdb-core"
 )
@@ -29,7 +28,7 @@ type uniqEnv struct {
 
 func newUniqEnv(t testing.TB, kind core.TableKind, srcRows int) *uniqEnv {
 	src := &fakeSource{tables: map[core.TableID]*fakeTable{}}
-	app := core.New(core.Config{DefaultLockWait: 300 * time.Millisecond})
+	app := core.New(core.Config{})
 	app.UseDriver(&sourceServer{src: src})
 	api := app.DriverAPI()
 	ix := func(id core.IndexID, name string, col uint16) core.IndexDef {

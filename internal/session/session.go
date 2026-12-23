@@ -9,7 +9,6 @@ import (
 	"io"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/virtual-db/vdb-core/internal/merge"
 	"github.com/virtual-db/vdb-core/internal/payloads"
@@ -30,8 +29,6 @@ type Deps struct {
 	Merge  *merge.Merge
 	Write  *write.Writer
 	Runner Runner
-	// DefaultLockWait applies when a statement sends no lock wait timeout.
-	DefaultLockWait time.Duration
 }
 
 // Registry maps the engine's connection ids to sessions. Safe for concurrent use.
@@ -79,7 +76,7 @@ func (r *Registry) Tx(connID uint64) (*txn.Tx, bool) {
 	return s.tx, true
 }
 
-// Kill marks a session killed and ends any lock wait at once.
+// Kill marks a session killed and ends any wait at once.
 func (r *Registry) Kill(connID uint64) {
 	if s, ok := r.Get(connID); ok {
 		s.Kill()
@@ -166,9 +163,6 @@ func (s *Session) StmtBegin(ctx types.StmtContext) error {
 	}
 	kill := s.kill
 	s.killMu.Unlock()
-	if ctx.LockWait <= 0 {
-		ctx.LockWait = s.deps().DefaultLockWait
-	}
 	s.ctx = ctx
 	if s.tx == nil || s.tx.Done() {
 		s.tx = s.deps().Txn.Begin(s.info, ctx)
@@ -355,31 +349,14 @@ type plainLookup struct{ types.Cursor }
 
 func (plainLookup) Shadows() []types.KeyImage { return nil }
 
-// LockMark returns the position in the session's lock list.
-func (s *Session) LockMark() types.LockMark {
-	if s.tx == nil || s.tx.Done() {
-		return 0
-	}
-	return s.deps().Txn.Locks().Mark(s.tx.ID)
-}
-
-// Lock takes a lock for the session's transaction, opening one if needed.
-func (s *Session) Lock(r types.Resource, mode types.LockMode, wait types.WaitFunc) error {
+// Transaction returns the open transaction's id, opening one if needed, and
+// the channel that closes when the session is killed.
+func (s *Session) Transaction() (uint64, <-chan struct{}, error) {
 	tx, err := s.needTx()
 	if err != nil {
-		return err
+		return 0, nil, err
 	}
-	return types.AsErrorOrNil(tx.Lock(r, mode, wait))
-}
-
-// LockNew is Lock that also reports whether a new lock entry was stored.
-func (s *Session) LockNew(r types.Resource, mode types.LockMode, wait types.WaitFunc) (bool, error) {
-	tx, err := s.needTx()
-	if err != nil {
-		return false, err
-	}
-	created, err := tx.LockNew(r, mode, wait)
-	return created, types.AsErrorOrNil(err)
+	return tx.ID, tx.Killed, nil
 }
 
 // TxID returns the open transaction's id, or 0.
