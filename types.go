@@ -19,11 +19,6 @@ type (
 	Origin            = types.Origin
 	RowRef            = types.RowRef
 	SessionInfo       = types.SessionInfo
-	LockMode          = types.LockMode
-	Resource          = types.Resource
-	LockModes         = types.LockModes
-	LockMark          = types.LockMark
-	Locks             = types.Locks
 	ReadLocks         = types.ReadLocks
 	SnapshotScope     = types.SnapshotScope
 	ReadView          = types.ReadView
@@ -45,13 +40,11 @@ type (
 	SourceRows        = types.SourceRows
 	MemoryProbe       = types.MemoryProbe
 	RowProvider       = types.RowProvider
-	WaitFunc          = types.WaitFunc
 	ErrorCode         = types.ErrorCode
 	Error             = types.Error
 	QueryInfo         = types.QueryInfo
 	TableStats        = types.TableStats
 	DeltaStats        = types.DeltaStats
-	LockStats         = types.LockStats
 	MemoryStats       = types.MemoryStats
 	ChangeKind        = types.ChangeKind
 	RowOp             = types.RowOp

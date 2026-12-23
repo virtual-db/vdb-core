@@ -10,7 +10,6 @@ import (
 	"github.com/virtual-db/vdb-core/internal/catalog"
 	"github.com/virtual-db/vdb-core/internal/delta"
 	"github.com/virtual-db/vdb-core/internal/framework"
-	"github.com/virtual-db/vdb-core/internal/lock"
 	"github.com/virtual-db/vdb-core/internal/memory"
 	"github.com/virtual-db/vdb-core/internal/payloads"
 	"github.com/virtual-db/vdb-core/internal/points"
@@ -48,81 +47,17 @@ func (a *Impl) OpenSession(info types.SessionInfo) (types.Session, error) {
 	return a.sessions.Open(info), nil
 }
 
-// Kill ends any lock wait of the connection and marks its session killed.
+// Kill marks the connection's session killed, which ends the engine's waits.
 func (a *Impl) Kill(connID uint64) { a.sessions.Kill(connID) }
 
 // Catalog returns the catalog of record.
 func (a *Impl) Catalog() types.Catalog { return a.catalog }
 
-// Locks returns the lock table.
-func (a *Impl) Locks() types.Locks { return locks{a.txn.Locks()} }
+// OnTransactionEnd installs the engine's hook on the end of a transaction.
+func (a *Impl) OnTransactionEnd(fn func(tx uint64)) { a.txn.OnEnd(fn) }
 
-// locks adapts the lock table to types.Locks: each call acts for the session's
-// open transaction.
-type locks struct{ m *lock.Manager }
-
-func (l locks) Define(m types.LockModes) { l.m.Define(m) }
-
-func (l locks) Acquire(s types.Session, r types.Resource, mode types.LockMode, wait types.WaitFunc) error {
-	ss, ok := s.(*session.Session)
-	if !ok {
-		return types.Errorf(types.ErrInternal, "lock for a session the core did not open")
-	}
-	return ss.Lock(r, mode, wait)
-}
-
-func (l locks) AcquireNew(s types.Session, r types.Resource, mode types.LockMode, wait types.WaitFunc) (bool, error) {
-	ss, ok := s.(*session.Session)
-	if !ok {
-		return false, types.Errorf(types.ErrInternal, "lock for a session the core did not open")
-	}
-	return ss.LockNew(r, mode, wait)
-}
-
-func (l locks) ReleaseMode(s types.Session, r types.Resource, mode types.LockMode, mark types.LockMark) {
-	if ss, ok := s.(*session.Session); ok && ss.TxID() != 0 {
-		l.m.ReleaseMode(ss.TxID(), r, mode, mark)
-	}
-}
-
-func (l locks) ReleaseSince(s types.Session, mark types.LockMark) {
-	if ss, ok := s.(*session.Session); ok && ss.TxID() != 0 {
-		l.m.ReleaseSince(ss.TxID(), mark)
-	}
-}
-
-func (l locks) ReleaseIf(s types.Session, drop func(types.Resource, types.LockMode) bool) {
-	if ss, ok := s.(*session.Session); ok && ss.TxID() != 0 {
-		l.m.ReleaseIf(ss.TxID(), drop)
-	}
-}
-
-func (l locks) Covered(s types.Session, r types.Resource, mode types.LockMode) bool {
-	if ss, ok := s.(*session.Session); ok && ss.TxID() != 0 {
-		return l.m.Covered(ss.TxID(), r, mode)
-	}
-	return false
-}
-
-func (l locks) RangeIndexes(s types.Session, t types.TableID) []types.IndexID {
-	var tx uint64
-	if ss, ok := s.(*session.Session); ok {
-		tx = ss.TxID()
-	}
-	return l.m.RangeIndexes(tx, t)
-}
-
-func (l locks) Release(s types.Session, r types.Resource, mark types.LockMark) {
-	if ss, ok := s.(*session.Session); ok && ss.TxID() != 0 {
-		l.m.Release(ss.TxID(), r, mark)
-	}
-}
-
-func (l locks) ReleaseModeSince(s types.Session, mode types.LockMode, mark types.LockMark) {
-	if ss, ok := s.(*session.Session); ok && ss.TxID() != 0 {
-		l.m.ReleaseModeSince(ss.TxID(), mode, mark)
-	}
-}
+// Reserve asks the memory guard for room.
+func (a *Impl) Reserve(n int, kind string) error { return a.mem.Reserve(n, kind) }
 
 // ConnectionOpened runs vdb.connection.opened.
 func (a *Impl) ConnectionOpened(connID uint64, account, addr string) error {
@@ -160,9 +95,6 @@ func (a *Impl) QueryCompleted(connID uint64, q types.QueryInfo) {
 
 // DeltaStats reports the Delta's counters.
 func (a *Impl) DeltaStats() types.DeltaStats { return a.txn.Store().Stats() }
-
-// LockStats reports the lock manager's counters.
-func (a *Impl) LockStats() types.LockStats { return a.txn.Locks().Stats() }
 
 // MemoryStats reports the memory guard's readings.
 func (a *Impl) MemoryStats() types.MemoryStats { return a.mem.Stats() }

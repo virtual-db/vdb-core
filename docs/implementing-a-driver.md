@@ -11,7 +11,6 @@ the reference: one `Driver` built from its `Config` and the core's `DriverAPI`.
 | `SourceProvider` (optional) | `Source()` returns the `Source`: `SourceSnapshot` and `SourceCursor` read the Source inside a consistent snapshot (paged scans, key lookups, existence checks, the count, rows by column values). Detected by `UseDriver`. |
 | `MemoryProber` (optional) | `MemoryProbe()` returns the resident memory of every process to count against the memory ceiling. Detected by `UseDriver`. |
 | `RowProvider` | Rows of a provided table (VDB for MySQL's `vdb` schema), registered with `Catalog().Provide`. |
-| Lock modes | `Locks().Define(LockModes)`: the engine's lock kinds, their compatibility and coverage (InnoDB's record, gap, next-key and insert-intention locks in the MySQL engine). |
 
 ## What the engine calls
 
@@ -24,12 +23,11 @@ the reference: one `Driver` built from its `Config` and the core's `DriverAPI`.
    DELETE without WHERE), then `StmtEnd`
    or `StmtRollback`; per transaction `Commit` or `Rollback`; `Savepoint`, `RollbackTo`, `Release`; `Snapshot` for a
    consistent snapshot now.
-4. Take the locks its rules require with `Locks().Acquire(session, resource, mode, wait)`, passing a `ReadLocks` to a
-   read to lock rows as they are returned; release a statement's locks with `ReleaseSince(session.LockMark())`.
-   `Covered(session, resource, mode)` says whether a range or whole-index lock the session holds already contains a
-   resource, so the engine can skip the point lock; `Release(session, resource, mark)` frees one lock taken after
-   `mark` (READ COMMITTED's release of rows that did not match). Every lock-table call costs O(log n) in the entries
-   held, so a statement may lock as many rows as it reads.
+4. Take the locks its rules require in its own lock table; the core has none. `Session.Transaction` gives the id to
+   keep them under (a larger id is a younger transaction, for choosing a deadlock victim) and a channel that closes
+   when the session is killed, to end a wait. Pass a `ReadLocks` to a read to lock rows as they are returned. Drop
+   a transaction's locks in the `OnTransactionEnd` hook: it runs for every commit and rollback, also those the core
+   makes itself, once the changes are visible. `Reserve(n, "lock")` counts lock memory against the memory limit.
 5. Send every key with its sort image, every row with every index's image, and every update or delete with the
    `RowRef` the read returned and the whole old row.
 6. Stage DDL with `ApplyDDL` (client) or `ApplySourceDDL` (from the Source); convert Delta rows on a layout change

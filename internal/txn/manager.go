@@ -12,7 +12,6 @@ import (
 	"github.com/virtual-db/vdb-core/internal/catalog"
 	"github.com/virtual-db/vdb-core/internal/changelog"
 	"github.com/virtual-db/vdb-core/internal/delta"
-	"github.com/virtual-db/vdb-core/internal/lock"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
 
@@ -20,17 +19,17 @@ import (
 // apply handler calls Manager.Publish. An error fails the commit.
 type CommitFunc func(tx *Tx, cs *types.ChangeSet) error
 
-// Manager owns the Delta store, the lock manager, the commit lock and the
+// Manager owns the Delta store, the commit lock and the
 // commit sequence. Safe for concurrent use.
 type Manager struct {
 	store    *delta.Store
-	locks    *lock.Manager
 	source   types.Source
 	catalog  *catalog.Catalog
 	Seq      *changelog.Sequence
 	commitMu sync.RWMutex
 	nextTx   atomic.Uint64
 	commit   CommitFunc
+	onEnd    func(tx uint64) // the engine's hook
 
 	mu      sync.Mutex
 	open    map[uint64]*Tx
@@ -38,8 +37,8 @@ type Manager struct {
 }
 
 // New returns a manager.
-func New(store *delta.Store, locks *lock.Manager, cat *catalog.Catalog, seq *changelog.Sequence) *Manager {
-	return &Manager{store: store, locks: locks, catalog: cat, Seq: seq,
+func New(store *delta.Store, cat *catalog.Catalog, seq *changelog.Sequence) *Manager {
+	return &Manager{store: store, catalog: cat, Seq: seq,
 		open: map[uint64]*Tx{}, pending: map[uint64]*Tx{}}
 }
 
@@ -52,11 +51,18 @@ func (m *Manager) SetCommit(f CommitFunc) { m.commit = f }
 // Store returns the Delta store.
 func (m *Manager) Store() *delta.Store { return m.store }
 
-// Locks returns the lock manager.
-func (m *Manager) Locks() *lock.Manager { return m.locks }
-
 // Catalog returns the catalog.
 func (m *Manager) Catalog() *catalog.Catalog { return m.catalog }
+
+// OnEnd installs the engine's hook on the end of a transaction. Called before
+// the first transaction.
+func (m *Manager) OnEnd(fn func(tx uint64)) { m.onEnd = fn }
+
+func (m *Manager) ended(tx uint64) {
+	if m.onEnd != nil {
+		m.onEnd(tx)
+	}
+}
 
 // Begin starts a transaction. No snapshot is taken yet.
 func (m *Manager) Begin(info types.SessionInfo, ctx types.StmtContext) *Tx {
@@ -110,7 +116,8 @@ func (m *Manager) uncommitted(self *Tx, t types.TableID) (*delta.Table, error) {
 
 // Commit commits tx (doc 04 §2.4): take the commit lock, build the change set
 // from the draft, run the commit pipeline (whose apply handler publishes),
-// release the commit lock, then every lock, then the Source snapshot.
+// release the commit lock, tell the engine, which drops its locks, then close
+// the Source snapshot.
 func (tx *Tx) Commit() error {
 	if tx.done {
 		return nil
@@ -143,7 +150,7 @@ func (tx *Tx) Commit() error {
 	}
 	tx.done = true
 	m.forget(tx)
-	m.locks.ReleaseAll(tx.ID)
+	m.ended(tx.ID)
 	tx.dropPair()
 	return nil
 }

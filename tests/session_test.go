@@ -9,14 +9,12 @@ package core_test
 
 import (
 	"encoding/binary"
-	"errors"
 	"fmt"
 	"io"
 	"sort"
 	"strconv"
 	"sync"
 	"testing"
-	"time"
 
 	core "github.com/virtual-db/vdb-core"
 )
@@ -199,7 +197,7 @@ func images(id int) []core.KeyImage { return []core.KeyImage{img(id)} }
 
 func newEnv(t *testing.T) *env {
 	src := &fakeSource{tables: map[core.TableID]*fakeTable{}}
-	app := core.New(core.Config{DefaultLockWait: 300 * time.Millisecond})
+	app := core.New(core.Config{})
 	app.UseDriver(&sourceServer{src: src})
 	api := app.DriverAPI()
 	pk := core.IndexDef{ID: 0, Name: "PRIMARY", Primary: true, Unique: true, Columns: []uint16{0}, OrderProven: true, EqualityProven: true}
@@ -232,23 +230,6 @@ func stmt(t *testing.T, s core.Session, scope core.SnapshotScope) {
 	if err := s.StmtBegin(core.StmtContext{Snapshot: scope}); err != nil {
 		t.Fatal(err)
 	}
-}
-
-// Test lock modes: shared and exclusive, as an engine would define them.
-const (
-	lockS core.LockMode = iota
-	lockX
-)
-
-func (e *env) defineLocks() {
-	e.api.Locks().Define(core.LockModes{Names: []string{"S", "X"},
-		Conflicts: func(h, w core.LockMode, _, _ core.Resource) bool { return h == lockX || w == lockX },
-		Covers:    func(h, w core.LockMode) bool { return h == lockX || h == w }})
-}
-
-// lockRow takes the engine's exclusive lock on a row before it writes it.
-func (e *env) lockRow(s core.Session, ref core.RowRef) error {
-	return e.api.Locks().Acquire(s, core.Resource{Table: e.users, Point: core.LockKey(ref.SourceKey, ref.PK.Image)}, lockX, nil)
 }
 
 func scanAll(t *testing.T, s core.Session, tab core.TableID) []string {
@@ -374,24 +355,14 @@ func TestSavepointsAndStatementRollback(t *testing.T) {
 	equal(t, scanAll(t, s, e.users), "1:ann", "2:bob", "3:cid")
 }
 
-func TestIsolationAndLocks(t *testing.T) {
+func TestSnapshotScopes(t *testing.T) {
 	e := newEnv(t)
 	a, b := e.session(1), e.session(2)
-	e.defineLocks()
 	stmt(t, a, core.PerTransaction)
 	stmt(t, b, core.PerTransaction)
 	equal(t, scanAll(t, b, e.users), "1:ann", "2:bob", "3:cid") // b's snapshot
-	if err := e.lockRow(a, srcRef(1)); err != nil {
-		t.Fatal(err)
-	}
 	if err := a.Update(e.users, srcRef(1), row(1, "anna"), images(1)); err != nil {
 		t.Fatal(err)
-	}
-	// b waits on a's row lock and times out.
-	err := e.lockRow(b, srcRef(1))
-	var ce *core.Error
-	if !errors.As(err, &ce) || ce.Code != core.ErrLockWaitTimeout {
-		t.Fatalf("want lock wait timeout, got %v", err)
 	}
 	if err := a.Commit(); err != nil {
 		t.Fatal(err)
@@ -401,32 +372,6 @@ func TestIsolationAndLocks(t *testing.T) {
 	b.Rollback()
 	stmt(t, b, core.PerStatement)
 	equal(t, scanAll(t, b, e.users), "1:anna", "2:bob", "3:cid")
-}
-
-func TestDeadlock(t *testing.T) {
-	e := newEnv(t)
-	a, b := e.session(1), e.session(2)
-	e.defineLocks()
-	stmt(t, a, core.PerTransaction)
-	stmt(t, b, core.PerTransaction)
-	if err := e.lockRow(a, srcRef(1)); err != nil {
-		t.Fatal(err)
-	}
-	if err := e.lockRow(b, srcRef(2)); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan error, 1)
-	go func() { done <- e.lockRow(a, srcRef(2)) }()
-	time.Sleep(50 * time.Millisecond)
-	errB := e.lockRow(b, srcRef(1))
-	var ce *core.Error
-	if !errors.As(errB, &ce) || ce.Code != core.ErrDeadlock {
-		t.Fatalf("want deadlock for the younger transaction, got %v", errB)
-	}
-	b.Rollback()
-	if err := <-done; err != nil {
-		t.Fatalf("a: %v", err)
-	}
 }
 
 func TestTruncateDetaches(t *testing.T) {
@@ -700,17 +645,12 @@ func TestByColumnsStopsEarly(t *testing.T) {
 
 // TestReadLocksProbe: a locking read calls Probe for every row it locks,
 // with the version it returns; Source rows come with the read's columns,
-// Delta rows with every column (vdb-mysql-engine#6). RangeIndexes names the
-// indexes on which other transactions hold ranges.
+// Delta rows with every column (vdb-mysql-engine#6).
 func TestReadLocksProbe(t *testing.T) {
 	e := newEnv(t)
-	e.defineLocks()
 	a, b := e.session(1), e.session(2)
 	stmt(t, a, core.PerTransaction)
 	stmt(t, b, core.PerTransaction)
-	if err := e.lockRow(a, srcRef(2)); err != nil {
-		t.Fatal(err)
-	}
 	if err := a.Update(e.users, srcRef(2), row(2, "bo"), images(2)); err != nil {
 		t.Fatal(err)
 	}
@@ -721,7 +661,7 @@ func TestReadLocksProbe(t *testing.T) {
 	var probed []string
 	lk := &core.ReadLocks{
 		Row: func(tb core.TableID, key core.KeyImage) error {
-			return e.api.Locks().Acquire(a, core.Resource{Table: tb, Point: key}, lockS, nil)
+			return nil
 		},
 		Probe: func(tb core.TableID, r core.Row, cols core.ColumnSet) error {
 			probed = append(probed, fmt.Sprintf("%s:%s cols=%v", r[0].B, r[len(r)-1].B, cols))
@@ -744,20 +684,6 @@ func TestReadLocksProbe(t *testing.T) {
 	h.Close()
 	sort.Strings(probed)
 	equal(t, probed, "1:ann cols=[0 1]", "2:bo cols=[]", "3:cid cols=[0 1]")
-
-	// Ranges: b holds one on index 0 of users; a sees it, b does not.
-	if err := e.api.Locks().Acquire(b, core.Resource{Table: e.users, Index: 0, Range: &core.ImageRange{Low: img(1), High: img(2), LowIncl: true, HighIncl: true}}, lockS, nil); err != nil {
-		t.Fatal(err)
-	}
-	if got := fmt.Sprint(e.api.Locks().RangeIndexes(a, e.users)); got != "[0]" {
-		t.Fatalf("RangeIndexes for a: %s", got)
-	}
-	if got := fmt.Sprint(e.api.Locks().RangeIndexes(b, e.users)); got != "[]" {
-		t.Fatalf("RangeIndexes for b: %s", got)
-	}
-	if got := fmt.Sprint(e.api.Locks().RangeIndexes(a, e.orders)); got != "[]" {
-		t.Fatalf("RangeIndexes for orders: %s", got)
-	}
 }
 
 // TestLockingReadSeesNewerRows: a locking read sees the newest committed
@@ -766,7 +692,6 @@ func TestReadLocksProbe(t *testing.T) {
 // row the newer commit still holds.
 func TestLockingReadSeesNewerRows(t *testing.T) {
 	e := newEnv(t)
-	e.defineLocks()
 	a, b := e.session(1), e.session(2)
 	stmt(t, b, core.PerTransaction)
 	for _, id := range []int{4, 6} {
@@ -781,9 +706,6 @@ func TestLockingReadSeesNewerRows(t *testing.T) {
 	equal(t, scanAll(t, a, e.users), "1:ann", "2:bob", "3:cid", "4:old", "6:old") // a's snapshot
 	// a deletes 6; b then updates 2 and 4, and inserts user 5 and order 13.
 	del := core.RowRef{Origin: core.OriginDelta, PK: core.Key{Image: img(6)}}
-	if err := e.api.Locks().Acquire(a, core.Resource{Table: e.users, Point: core.LockKey(nil, img(6))}, lockX, nil); err != nil {
-		t.Fatal(err)
-	}
 	if err := a.Delete(e.users, del); err != nil {
 		t.Fatal(err)
 	}
@@ -805,7 +727,7 @@ func TestLockingReadSeesNewerRows(t *testing.T) {
 	}
 
 	lk := &core.ReadLocks{Row: func(tb core.TableID, key core.KeyImage) error {
-		return e.api.Locks().Acquire(a, core.Resource{Table: tb, Point: key}, lockS, nil)
+		return nil
 	}}
 	rows := func(bt core.Batch) []string {
 		var out []string

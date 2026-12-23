@@ -1,5 +1,5 @@
 // Package core is the public API of the vdb-core module: the database-agnostic
-// core of VDB. It holds the Delta, the merge, transactions, locks, the catalog
+// core of VDB. It holds the Delta, the merge, transactions, the catalog
 // of record, the change log, foreign keys and the memory limit, plus the
 // pipelines, event bus and plugin host (implementation plan doc 03).
 //
@@ -9,8 +9,6 @@
 //
 // All sub-packages under internal/ are implementation details.
 package core
-
-import "time"
 
 // PointFunc is the handler type for all pipeline point handlers.
 //
@@ -31,9 +29,6 @@ type Config struct {
 	// Memory (product doc 12 §4).
 	MemoryReserve float64 // fraction kept free; 0.10 by default
 	DeltaMaxBytes uint64  // 0 means no fixed cap
-
-	// Locks (product doc 07 §5).
-	DefaultLockWait time.Duration // used when a statement sends none
 
 	// Reads.
 	CountDeclineKeys int // vdb_count_max_shadowed, 100,000 by default

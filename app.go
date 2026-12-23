@@ -11,7 +11,6 @@ import (
 	"github.com/virtual-db/vdb-core/internal/emit"
 	"github.com/virtual-db/vdb-core/internal/framework"
 	"github.com/virtual-db/vdb-core/internal/lifecycle"
-	"github.com/virtual-db/vdb-core/internal/lock"
 	"github.com/virtual-db/vdb-core/internal/memory"
 	"github.com/virtual-db/vdb-core/internal/merge"
 	"github.com/virtual-db/vdb-core/internal/payloads"
@@ -61,7 +60,6 @@ type App struct {
 
 	catalog  *catalog.Catalog
 	store    *delta.Store
-	locks    *lock.Manager
 	txn      *txn.Manager
 	seq      *changelog.Sequence
 	mem      *memory.Guard
@@ -83,8 +81,7 @@ type App struct {
 }
 
 // New builds, in order: the pipeline and bus, the catalog, the Delta store,
-// the memory guard, the lock manager, the transaction manager, the change
-// log, the merge and the writer, then the DriverAPI; then declares pipelines
+// the memory guard, the transaction manager, the change log, the merge and the writer, then the DriverAPI; then declares pipelines
 // and events and registers the built-in handler groups.
 func New(cfg Config) *App {
 	app := &App{cfg: cfg}
@@ -101,13 +98,12 @@ func New(cfg Config) *App {
 			app.bus.Emit(points.EventLimitReached, payloads.LimitReachedPayload{Limit: kind, Value: limit})
 		},
 	})
-	app.locks = lock.New(app.mem)
 	app.seq = &changelog.Sequence{}
-	app.txn = txn.New(app.store, app.locks, app.catalog, app.seq)
+	app.txn = txn.New(app.store, app.catalog, app.seq)
 	app.merge = merge.New(merge.Config{CountDeclineKeys: cfg.CountDeclineKeys, KeyBatch: cfg.LookupBatch}, merge.Hooks{})
 	app.writer = write.New(app.mem, app.merge)
 	app.clients = session.NewClients()
-	app.sessions = session.NewRegistry(session.Deps{Txn: app.txn, Merge: app.merge, Write: app.writer, Runner: driverapi.Runner{Pipe: app.pipe}, DefaultLockWait: cfg.DefaultLockWait})
+	app.sessions = session.NewRegistry(session.Deps{Txn: app.txn, Merge: app.merge, Write: app.writer, Runner: driverapi.Runner{Pipe: app.pipe}})
 
 	app.wire()
 	app.apiImpl = driverapi.New(pipes{app}, app.sessions, app.txn, app.catalog, app.mem)
