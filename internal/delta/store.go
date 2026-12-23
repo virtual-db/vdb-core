@@ -5,40 +5,12 @@
 package delta
 
 import (
+	"bytes"
 	"fmt"
 	"sync"
 
 	"github.com/virtual-db/vdb-core/internal/types"
 )
-
-// OpKind classifies one recorded change.
-type OpKind uint8
-
-const (
-	OpPutRow OpKind = iota
-	OpDelRow
-	OpTouch
-	OpTruncate
-	OpCreateTable
-	OpDropTable
-	OpSetVersion
-	OpReplaceRows
-)
-
-// Op is one change recorded by a draft, in write order. Publication re-applies
-// a draft's ops to the current committed trees.
-type Op struct {
-	Kind    OpKind
-	Table   types.TableID
-	Row     *DeltaRow
-	Image   types.KeyImage
-	Key     types.SourceKey
-	Delta   int32 // OpTouch: count change for tables without a usable key
-	Whole   bool  // OpTouch: the table has no usable key
-	TKind   types.TableKind
-	Version uint64
-	Rows    []*DeltaRow // OpReplaceRows
-}
 
 // Root is an immutable set of per-table trees and the commit sequence number
 // that produced it.
@@ -68,11 +40,16 @@ func (r *Root) Tables() []types.TableID {
 type Store struct {
 	mu   sync.RWMutex
 	root *Root
+
+	openMu sync.Mutex
+	open   map[*tx]bool
 }
+
+var _ types.Storage = (*Store)(nil)
 
 // NewStore returns an empty store.
 func NewStore() *Store {
-	return &Store{root: &Root{tables: map[types.TableID]*Table{}}}
+	return &Store{root: &Root{tables: map[types.TableID]*Table{}}, open: map[*tx]bool{}}
 }
 
 // Snapshot returns the committed root.
@@ -84,7 +61,7 @@ func (s *Store) Snapshot() *Root {
 
 // Publish re-applies a draft's ops to the current committed trees and swaps
 // the root. The caller holds the transaction manager's commit lock.
-func (s *Store) Publish(ops []Op, seq uint64) error {
+func (s *Store) Publish(ops []*types.Write, seq uint64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next, err := replay(s.root, ops)
@@ -95,6 +72,9 @@ func (s *Store) Publish(ops []Op, seq uint64) error {
 	s.root = next
 	return nil
 }
+
+// Restore stores writes outside any transaction.
+func (s *Store) Restore(ws []*types.Write, seq uint64) error { return s.Publish(ws, seq) }
 
 // Bytes sums the Delta's accounted size.
 func (s *Store) Bytes() uint64 {
@@ -118,7 +98,7 @@ func (s *Store) Stats() types.DeltaStats {
 }
 
 // replay applies ops to a copy of base and returns the new root.
-func replay(base *Root, ops []Op) (*Root, error) {
+func replay(base *Root, ops []*types.Write) (*Root, error) {
 	next := &Root{tables: make(map[types.TableID]*Table, len(base.tables)), Seq: base.Seq}
 	for id, t := range base.tables {
 		next.tables[id] = t
@@ -132,13 +112,13 @@ func replay(base *Root, ops []Op) (*Root, error) {
 	return next, nil
 }
 
-func applyOp(tables map[types.TableID]*Table, copied map[types.TableID]bool, op Op) error {
+func applyOp(tables map[types.TableID]*Table, copied map[types.TableID]bool, op *types.Write) error {
 	switch op.Kind {
-	case OpCreateTable:
+	case types.WriteCreateTable:
 		tables[op.Table] = NewTable(op.TKind, op.Version)
 		copied[op.Table] = true
 		return nil
-	case OpDropTable:
+	case types.WriteDropTable:
 		delete(tables, op.Table)
 		delete(copied, op.Table)
 		return nil
@@ -155,29 +135,37 @@ func applyOp(tables map[types.TableID]*Table, copied map[types.TableID]bool, op 
 		copied[op.Table] = true
 	}
 	switch op.Kind {
-	case OpPutRow:
-		t.putRow(op.Row)
-	case OpDelRow:
-		t.delRow(op.Image)
-	case OpTouch:
-		if op.Whole {
-			t.touch(op.Key, op.Image, op.Delta)
-		} else if _, ok := t.IsTouched(op.Key); !ok {
-			t.touch(op.Key, op.Image, 1)
+	case types.WritePut:
+		if op.Old != nil {
+			if op.Old.Origin == types.OriginSource {
+				t.hide(op)
+			} else if !bytes.Equal(op.Old.PK.Image, op.Row.Image) {
+				t.delRow(op.Old.PK.Image)
+			}
 		}
-	case OpTruncate:
+		t.putRow(op.Row)
+	case types.WriteRemove:
+		if op.Old.Origin == types.OriginSource {
+			t.hide(op)
+		} else {
+			t.delRow(op.Old.PK.Image)
+		}
+	case types.WriteHide:
+		t.hide(op)
+	case types.WriteTruncate:
 		t.clear()
 		t.State.Detached = true
 		if t.State.Kind == types.Mirrored {
 			t.State.Kind = types.Detached
 		}
-	case OpSetVersion:
+	case types.WriteVersion:
 		t.State.Version = op.Version
 		if op.TKind != t.State.Kind {
 			t.State.Kind = op.TKind
 		}
-	case OpReplaceRows:
-		touched := t.TouchedKeys()
+	case types.WriteReplaceAll:
+		var touched []*Touched
+		t.touched.Scan(func(tc *Touched) bool { touched = append(touched, tc); return true })
 		kind, ver, det, next := t.State.Kind, t.State.Version, t.State.Detached, t.State.NextRowID
 		t.clear()
 		t.State.Kind, t.State.Version, t.State.Detached, t.State.NextRowID = kind, ver, det, next
@@ -188,9 +176,25 @@ func applyOp(tables map[types.TableID]*Table, copied map[types.TableID]bool, op 
 			t.putRow(r)
 		}
 	default:
-		return fmt.Errorf("delta.apply: unknown op %d", op.Kind)
+		return fmt.Errorf("delta.apply: unknown write %d", op.Kind)
 	}
 	return nil
+}
+
+// hide marks the Source row a write replaces or removes. A table without a
+// usable key counts identical rows; any other marks a key once.
+func (t *Table) hide(w *types.Write) {
+	n := w.Count
+	if w.Kind != types.WriteHide {
+		n = 1
+	}
+	if !w.Keyless {
+		if _, ok := t.IsTouched(w.Old.SourceKey); ok {
+			return
+		}
+		n = 1
+	}
+	t.touch(w.Old.SourceKey, w.Old.PK.Image, n)
 }
 
 // Draft is a transaction's copy-on-write view of the Delta: its own writes
@@ -200,7 +204,7 @@ type Draft struct {
 	base   *Root
 	tables map[types.TableID]*Table
 	copied map[types.TableID]bool
-	ops    []Op
+	ops    []*types.Write
 }
 
 // Fork starts a draft over r.
@@ -240,14 +244,14 @@ func (d *Draft) dropped(id types.TableID) bool {
 		if d.ops[i].Table != id {
 			continue
 		}
-		return d.ops[i].Kind == OpDropTable
+		return d.ops[i].Kind == types.WriteDropTable
 	}
 	return false
 }
 
 // Apply records op and applies it to the draft's trees.
-func (d *Draft) Apply(op Op) error {
-	if _, ok := d.tables[op.Table]; !ok && op.Kind != OpCreateTable && op.Kind != OpDropTable {
+func (d *Draft) Apply(op *types.Write) error {
+	if _, ok := d.tables[op.Table]; !ok && op.Kind != types.WriteCreateTable && op.Kind != types.WriteDropTable {
 		if bt := d.base.Table(op.Table); bt != nil && !d.dropped(op.Table) {
 			d.tables[op.Table] = bt
 		}
@@ -255,7 +259,7 @@ func (d *Draft) Apply(op Op) error {
 	if err := applyOp(d.tables, d.copied, op); err != nil {
 		return err
 	}
-	if op.Kind == OpDropTable {
+	if op.Kind == types.WriteDropTable {
 		delete(d.tables, op.Table)
 	}
 	d.ops = append(d.ops, op)
@@ -263,7 +267,7 @@ func (d *Draft) Apply(op Op) error {
 }
 
 // Ops returns the recorded ops in write order.
-func (d *Draft) Ops() []Op { return d.ops }
+func (d *Draft) Ops() []*types.Write { return d.ops }
 
 // Empty reports whether the draft recorded nothing.
 func (d *Draft) Empty() bool { return len(d.ops) == 0 }
@@ -280,7 +284,7 @@ func (d *Draft) Restore(m Mark) error {
 	if int(m) >= len(d.ops) {
 		return nil
 	}
-	keep := append([]Op(nil), d.ops[:m]...)
+	keep := append([]*types.Write(nil), d.ops[:m]...)
 	nd := d.base.Fork()
 	for _, op := range keep {
 		if err := nd.Apply(op); err != nil {
@@ -292,4 +296,4 @@ func (d *Draft) Restore(m Mark) error {
 }
 
 // Since returns the ops recorded after m.
-func (d *Draft) Since(m Mark) []Op { return d.ops[m:] }
+func (d *Draft) Since(m Mark) []*types.Write { return d.ops[m:] }

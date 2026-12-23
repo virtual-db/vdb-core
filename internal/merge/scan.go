@@ -6,7 +6,6 @@ package merge
 import (
 	"io"
 
-	"github.com/virtual-db/vdb-core/internal/delta"
 	"github.com/virtual-db/vdb-core/internal/txn"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
@@ -62,7 +61,7 @@ func (m *Merge) Scan(tx *txn.Tx, req types.ScanRequest) (*Handle, error) {
 		}
 		return &Handle{merged: c}, nil
 	}
-	view, err := tx.View(d.ID)
+	view, err := tx.View(d.ID, locking(req.Locks))
 	if err != nil {
 		return nil, err
 	}
@@ -80,8 +79,9 @@ func (m *Merge) Scan(tx *txn.Tx, req types.ScanRequest) (*Handle, error) {
 		}
 		sc = &sourceCursor{m: m, tx: tx, d: d, view: view, sc: cur, cols: req.Columns, lock: req.Locks,
 			merged: req.Ordered, dropped: map[string]uint32{}}
-		if view != nil && d.ShadowsNeeded() && view.Len()+int(view.State.TouchedN) > 0 {
-			h.shadows = view.ShadowImages()
+		if h.shadows, err = shadows(d, view); err != nil {
+			_ = cur.Close()
+			return nil, err
 		}
 	}
 	dc := &deltaCursor{m: m, tx: tx, d: d, view: view, req: req, merged: req.Ordered}
@@ -155,7 +155,7 @@ type sourceCursor struct {
 	m       *Merge
 	tx      *txn.Tx
 	d       *types.TableDef
-	view    *delta.Table
+	view    types.StoredTable
 	sc      types.SourceCursor
 	cols    types.ColumnSet
 	lock    *types.ReadLocks
@@ -196,7 +196,7 @@ func (c *sourceCursor) Close() error { return c.sc.Close() }
 // filterSource runs vdb.records.source on a Source batch, then drops rows the
 // Delta hides. With a lock mode, each kept row is locked and replaced by its
 // latest committed version (product doc 05 §3.2).
-func (m *Merge) filterSource(tx *txn.Tx, d *types.TableDef, view *delta.Table, sr types.SourceRows, cols types.ColumnSet,
+func (m *Merge) filterSource(tx *txn.Tx, d *types.TableDef, view types.StoredTable, sr types.SourceRows, cols types.ColumnSet,
 	lk *types.ReadLocks, whole bool, dropped map[string]uint32) (types.Batch, error) {
 	b, _, err := m.filterSourceIdx(tx, d, view, sr, cols, lk, whole, dropped)
 	return b, err
@@ -204,7 +204,7 @@ func (m *Merge) filterSource(tx *txn.Tx, d *types.TableDef, view *delta.Table, s
 
 // filterSourceIdx is filterSource that also returns, for each kept row, its
 // position in the Source batch.
-func (m *Merge) filterSourceIdx(tx *txn.Tx, d *types.TableDef, view *delta.Table, sr types.SourceRows, cols types.ColumnSet,
+func (m *Merge) filterSourceIdx(tx *txn.Tx, d *types.TableDef, view types.StoredTable, sr types.SourceRows, cols types.ColumnSet,
 	lk *types.ReadLocks, whole bool, dropped map[string]uint32) (types.Batch, []int, error) {
 	var orig []int
 	rows := sr.Rows
@@ -220,6 +220,13 @@ func (m *Merge) filterSourceIdx(tx *txn.Tx, d *types.TableDef, view *delta.Table
 	}
 	b := types.Batch{Rows: make([]types.Row, 0, len(rows)), Refs: make([]types.RowRef, 0, len(rows))}
 	orig = make([]int, 0, len(rows))
+	var verdicts []types.Verdict
+	if view != nil {
+		var err error
+		if verdicts, err = view.Hidden(sr.Keys, sr.Images); err != nil {
+			return types.Batch{}, nil, err
+		}
+	}
 	for i, row := range rows {
 		var key types.SourceKey
 		if i < len(sr.Keys) {
@@ -229,17 +236,18 @@ func (m *Merge) filterSourceIdx(tx *txn.Tx, d *types.TableDef, view *delta.Table
 		if i < len(sr.Images) {
 			img = sr.Images[i]
 		}
-		if view != nil {
-			if n, ok := view.IsTouched(key); ok {
+		if i < len(verdicts) {
+			v := verdicts[i]
+			if v.Touched {
 				if !whole {
 					continue
 				}
-				if dropped != nil && dropped[string(key)] < n {
+				if dropped != nil && dropped[string(key)] < v.Count {
 					dropped[string(key)]++
 					continue
 				}
 			}
-			if img != nil && view.Holds(img) {
+			if v.Held {
 				if m.hooks.KeyConflict != nil {
 					m.hooks.KeyConflict(d.ID, img)
 				}
@@ -254,23 +262,24 @@ func (m *Merge) filterSourceIdx(tx *txn.Tx, d *types.TableDef, view *delta.Table
 			if err := lk.Row(d.ID, types.LockKey(key, img)); err != nil {
 				return types.Batch{}, nil, err
 			}
-			if _, touched := tx.Latest(d.ID, nil, key); touched && !whole {
-				// Another transaction committed a change to this row after our snapshot.
-				latest := tx.Manager().Store().Snapshot().Table(d.ID)
-				if latest == nil {
-					continue
-				}
-				dr, ok := latest.FindBySourceKey(key)
-				if !ok {
-					continue // deleted
-				}
-				if err := probe(lk, d.ID, dr.Row, nil); err != nil {
+			if !whole {
+				hidden, r, err := tx.NewestFor(d.ID, key)
+				if err != nil {
 					return types.Batch{}, nil, err
 				}
-				b.Rows = append(b.Rows, types.Project(dr.Row, cols))
-				b.Refs = append(b.Refs, deltaRef(dr, false))
-				orig = append(orig, i)
-				continue
+				if hidden {
+					// Another transaction committed a change to this row after our snapshot.
+					if r == nil {
+						continue // deleted
+					}
+					if err := probe(lk, d.ID, r.Row, nil); err != nil {
+						return types.Batch{}, nil, err
+					}
+					b.Rows = append(b.Rows, types.Project(r.Row, cols))
+					b.Refs = append(b.Refs, deltaRef(r, false))
+					orig = append(orig, i)
+					continue
+				}
 			}
 			if err := probe(lk, d.ID, row, cols); err != nil {
 				return types.Batch{}, nil, err
@@ -289,30 +298,28 @@ type deltaCursor struct {
 	m      *Merge
 	tx     *txn.Tx
 	d      *types.TableDef
-	view   *delta.Table
+	view   types.StoredTable
 	req    types.ScanRequest
 	merged bool
-	its    []rowIter
+	its    []types.RowIter
 	cur    int
 	opened bool
 }
 
-func (c *deltaCursor) open() {
+func (c *deltaCursor) open() error {
 	c.opened = true
-	nw := newer(c.tx, c.d.ID, c.req.Locks)
-	if c.view == nil && nw == nil {
-		return
+	if c.view == nil {
+		return nil
+	}
+	if !c.req.Ordered {
+		it, err := c.view.ByIdentity(types.ImageRange{}, types.Forward)
+		if err != nil {
+			return err
+		}
+		c.its = append(c.its, it)
+		return nil
 	}
 	identity := c.req.Index == c.d.Identity && c.d.Identity != types.WholeRow
-	if !c.req.Ordered {
-		if c.view != nil {
-			c.its = append(c.its, c.view.RowsInRange(types.ImageRange{}, types.Forward))
-		}
-		if nw != nil {
-			c.its = append(c.its, &freshIter{it: nw.RowsInRange(types.ImageRange{}, types.Forward), view: c.view})
-		}
-		return
-	}
 	ranges := c.req.Ranges
 	if len(ranges) == 0 {
 		ranges = []types.KeyRange{{}}
@@ -324,26 +331,23 @@ func (c *deltaCursor) open() {
 			order[i], order[j] = order[j], order[i]
 		}
 	}
-	in := func(t *delta.Table, r types.ImageRange) *delta.Iter {
-		if identity {
-			return t.RowsInRange(r, c.req.Dir)
-		}
-		return t.IndexInRange(c.req.Index, r, c.req.Dir)
-	}
 	for _, r := range order {
-		var it rowIter = emptyIter{}
-		if c.view != nil {
-			it = in(c.view, r.Images)
+		var it types.RowIter
+		var err error
+		if identity {
+			it, err = c.view.ByIdentity(r.Images, c.req.Dir)
+		} else {
+			it, err = c.view.ByIndex(c.req.Index, r.Images, c.req.Dir)
 		}
-		if nw != nil {
-			it = &mergeIter{a: it, b: &freshIter{it: in(nw, r.Images), view: c.view},
-				idx: c.req.Index, identity: identity, forward: c.req.Dir != types.Backward}
+		if err != nil {
+			return err
 		}
 		c.its = append(c.its, it)
 	}
+	return nil
 }
 
-func (c *deltaCursor) inRanges(r *delta.DeltaRow) bool {
+func (c *deltaCursor) inRanges(r *types.StoredRow) bool {
 	if c.req.Ordered || len(c.req.Ranges) == 0 {
 		return true
 	}
@@ -352,7 +356,7 @@ func (c *deltaCursor) inRanges(r *delta.DeltaRow) bool {
 		return true
 	}
 	for _, rg := range c.req.Ranges {
-		if delta.InRange(img, rg.Images) {
+		if rg.Images.Contains(img) {
 			return true
 		}
 	}
@@ -361,13 +365,18 @@ func (c *deltaCursor) inRanges(r *delta.DeltaRow) bool {
 
 func (c *deltaCursor) Next(maxRows, maxBytes int) (types.Batch, error) {
 	if !c.opened {
-		c.open()
+		if err := c.open(); err != nil {
+			return types.Batch{}, err
+		}
 	}
 	whole := c.d.Identity == types.WholeRow
 	var b types.Batch
 	size := 0
 	for c.cur < len(c.its) {
-		r := c.its[c.cur].Next()
+		r, err := c.its[c.cur].Next()
+		if err != nil {
+			return types.Batch{}, err
+		}
 		if r == nil {
 			c.cur++
 			continue
@@ -375,17 +384,12 @@ func (c *deltaCursor) Next(maxRows, maxBytes int) (types.Batch, error) {
 		if !c.inRanges(r) {
 			continue
 		}
-		if c.req.Locks != nil && c.req.Locks.Row != nil {
-			if err := c.req.Locks.Row(c.d.ID, types.LockKey(r.SourceKey, r.Image)); err != nil {
+		if locking(c.req.Locks) {
+			if r, err = lockStored(c.tx, c.d.ID, r, c.req.Locks); err != nil {
 				return types.Batch{}, err
 			}
-			latest, _ := c.tx.Latest(c.d.ID, r.Image, nil)
-			if latest == nil {
+			if r == nil {
 				continue
-			}
-			r = latest
-			if err := probe(c.req.Locks, c.d.ID, r.Row, nil); err != nil {
-				return types.Batch{}, err
 			}
 		}
 		row := types.Project(r.Row, c.req.Columns)

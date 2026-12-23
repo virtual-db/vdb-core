@@ -17,16 +17,8 @@ import (
 	"github.com/virtual-db/vdb-core/internal/types"
 )
 
-// DeltaRow is one row of the Delta.
-type DeltaRow struct {
-	Image     types.KeyImage   // identity image, or a synthetic row id for tables without a usable key
-	Row       types.Row        // every column of the table, in definition order
-	Origin    types.Origin     // OriginSource when it replaced a Source row
-	SourceKey types.SourceKey  // the Source key it replaced, when Origin is OriginSource
-	Images    []types.KeyImage // one per index, indexed by IndexID; may be nil for indexes without images
-}
-
-func (r *DeltaRow) size() uint64 {
+// rowSize is a row's accounted size.
+func rowSize(r *types.StoredRow) uint64 {
 	n := len(r.Image) + len(r.SourceKey) + types.RowSize(r.Row) + 48
 	for _, im := range r.Images {
 		n += len(im) + 24
@@ -62,16 +54,16 @@ type TableState struct {
 
 // Table holds the trees of one table.
 type Table struct {
-	rows       *btree.BTreeG[*DeltaRow]
+	rows       *btree.BTreeG[*types.StoredRow]
 	touched    *btree.BTreeG[*Touched]
 	touchedImg *btree.BTreeG[*Touched]
 	index      map[types.IndexID]*btree.BTreeG[IndexEntry]
 	State      TableState
 }
 
-func rowLess(a, b *DeltaRow) bool     { return bytes.Compare(a.Image, b.Image) < 0 }
-func touchLess(a, b *Touched) bool    { return bytes.Compare(a.Key, b.Key) < 0 }
-func touchImgLess(a, b *Touched) bool { return bytes.Compare(a.Image, b.Image) < 0 }
+func rowLess(a, b *types.StoredRow) bool { return bytes.Compare(a.Image, b.Image) < 0 }
+func touchLess(a, b *Touched) bool       { return bytes.Compare(a.Key, b.Key) < 0 }
+func touchImgLess(a, b *Touched) bool    { return bytes.Compare(a.Image, b.Image) < 0 }
 func entryLess(a, b IndexEntry) bool {
 	if c := bytes.Compare(a.Img, b.Img); c != 0 {
 		return c < 0
@@ -118,8 +110,8 @@ func (t *Table) indexTree(id types.IndexID) *btree.BTreeG[IndexEntry] {
 }
 
 // Get returns the Delta row with an identity image equal to img.
-func (t *Table) Get(img types.KeyImage) (*DeltaRow, bool) {
-	return t.rows.Get(&DeltaRow{Image: img})
+func (t *Table) Get(img types.KeyImage) (*types.StoredRow, bool) {
+	return t.rows.Get(&types.StoredRow{Image: img})
 }
 
 // Holds reports whether a Delta row with an equal key exists (D-33).
@@ -168,38 +160,77 @@ func (t *Table) IndexHas(id types.IndexID, img types.KeyImage, except types.KeyI
 	return found, found != nil
 }
 
-// ShadowImages returns the images of every Delta key that can hide a Source
-// row: touched keys with images and every Delta row (product doc 03 §2.4, D-33).
-func (t *Table) ShadowImages() []types.KeyImage {
-	var out []types.KeyImage
-	t.touchedImg.Scan(func(tc *Touched) bool { out = append(out, tc.Image); return true })
-	t.rows.Scan(func(r *DeltaRow) bool { out = append(out, r.Image); return true })
-	return out
-}
-
-// TouchedKeys returns every touched key.
-func (t *Table) TouchedKeys() []*Touched {
-	var out []*Touched
-	t.touched.Scan(func(tc *Touched) bool { out = append(out, tc); return true })
-	return out
-}
-
-// Rows returns every Delta row in image order.
-func (t *Table) Rows() []*DeltaRow {
-	var out []*DeltaRow
-	t.rows.Scan(func(r *DeltaRow) bool { out = append(out, r); return true })
-	return out
-}
-
-// Len returns the number of Delta rows.
+// Len returns the number of rows.
 func (t *Table) Len() int { return t.rows.Len() }
+
+// ── types.StoredTable ──
+
+// Detached reports whether every Source row of the table is hidden.
+func (t *Table) Detached() bool { return t.State.Detached }
+
+// Size counts the rows and the touched keys.
+func (t *Table) Size() (rows, hidden int, err error) { return t.rows.Len(), int(t.State.TouchedN), nil }
+
+// Hidden judges rows read from the Source.
+func (t *Table) Hidden(keys []types.SourceKey, images []types.KeyImage) ([]types.Verdict, error) {
+	out := make([]types.Verdict, len(keys))
+	for i := range out {
+		v := &out[i]
+		if v.Count, v.Touched = t.IsTouched(keys[i]); !v.Touched && i < len(images) && images[i] != nil {
+			v.Held = t.Holds(images[i])
+		}
+	}
+	return out, nil
+}
+
+// Find looks keys up by identity image.
+func (t *Table) Find(keys []types.Key) ([]types.Found, error) {
+	out := make([]types.Found, len(keys))
+	for i := range keys {
+		if r, ok := t.Get(keys[i].Image); ok {
+			out[i].Row = r
+		} else {
+			out[i].Hidden = t.TouchedByImage(keys[i].Image)
+		}
+	}
+	return out, nil
+}
+
+// ByIdentity iterates rows in identity image order.
+func (t *Table) ByIdentity(r types.ImageRange, dir types.Direction) (types.RowIter, error) {
+	return t.RowsInRange(r, dir), nil
+}
+
+// ByIndex iterates rows in the order of an index.
+func (t *Table) ByIndex(id types.IndexID, r types.ImageRange, dir types.Direction) (types.RowIter, error) {
+	return t.IndexInRange(id, r, dir), nil
+}
+
+// ShadowImages returns the images of every key that can hide a Source row:
+// touched keys with images and every row (product doc 03 §2.4, D-33).
+func (t *Table) ShadowImages() ([]types.KeyImage, error) {
+	out := make([]types.KeyImage, 0, t.touchedImg.Len()+t.rows.Len())
+	t.touchedImg.Scan(func(tc *Touched) bool { out = append(out, tc.Image); return true })
+	t.rows.Scan(func(r *types.StoredRow) bool { out = append(out, r.Image); return true })
+	return out, nil
+}
+
+// HiddenKeys returns every touched key.
+func (t *Table) HiddenKeys() ([]types.TouchedInfo, error) {
+	out := make([]types.TouchedInfo, 0, t.touched.Len())
+	t.touched.Scan(func(tc *Touched) bool {
+		out = append(out, types.TouchedInfo{Key: tc.Key, Count: tc.Count})
+		return true
+	})
+	return out, nil
+}
 
 // ── mutation (drafts only) ──
 
-func (t *Table) putRow(r *DeltaRow) {
+func (t *Table) putRow(r *types.StoredRow) {
 	if old, ok := t.rows.Get(r); ok {
 		t.removeIndex(old)
-		t.State.Bytes -= old.size()
+		t.State.Bytes -= rowSize(old)
 		t.State.Rows--
 	}
 	t.rows.Set(r)
@@ -209,21 +240,21 @@ func (t *Table) putRow(r *DeltaRow) {
 		}
 		t.indexTree(types.IndexID(i)).Set(IndexEntry{Img: im, PK: r.Image})
 	}
-	t.State.Bytes += r.size()
+	t.State.Bytes += rowSize(r)
 	t.State.Rows++
 }
 
 func (t *Table) delRow(img types.KeyImage) {
-	old, ok := t.rows.Delete(&DeltaRow{Image: img})
+	old, ok := t.rows.Delete(&types.StoredRow{Image: img})
 	if !ok {
 		return
 	}
 	t.removeIndex(old)
-	t.State.Bytes -= old.size()
+	t.State.Bytes -= rowSize(old)
 	t.State.Rows--
 }
 
-func (t *Table) removeIndex(r *DeltaRow) {
+func (t *Table) removeIndex(r *types.StoredRow) {
 	for i, im := range r.Images {
 		if im == nil {
 			continue
@@ -268,9 +299,9 @@ func (t *Table) clear() {
 }
 
 // FindBySourceKey returns the Delta row that replaced the Source row with key k.
-func (t *Table) FindBySourceKey(k types.SourceKey) (*DeltaRow, bool) {
-	var found *DeltaRow
-	t.rows.Scan(func(r *DeltaRow) bool {
+func (t *Table) FindBySourceKey(k types.SourceKey) (*types.StoredRow, bool) {
+	var found *types.StoredRow
+	t.rows.Scan(func(r *types.StoredRow) bool {
 		if r.SourceKey != nil && bytes.Equal(r.SourceKey, k) {
 			found = r
 			return false

@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/tidwall/btree"
-	"github.com/virtual-db/vdb-core/internal/delta"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
 
@@ -119,7 +118,7 @@ func (m *Manager) covers(held, wanted types.LockMode) bool {
 func isPoint(r types.Resource) bool { return !r.Whole && r.Range == nil }
 
 func rangesOverlap(a, b types.ImageRange) bool {
-	return (len(a.Low) == 0 || delta.InHigh(a.Low, b)) && (len(b.Low) == 0 || delta.InHigh(b.Low, a))
+	return (len(a.Low) == 0 || b.BelowHigh(a.Low)) && (len(b.Low) == 0 || a.BelowHigh(b.Low))
 }
 
 // overlap reports whether two resources of the same slot overlap.
@@ -130,9 +129,9 @@ func overlap(a, b types.Resource) bool {
 	case isPoint(a) && isPoint(b):
 		return bytes.Equal(a.Point, b.Point)
 	case isPoint(a):
-		return delta.InRange(a.Point, *b.Range)
+		return b.Range.Contains(a.Point)
 	case isPoint(b):
-		return delta.InRange(b.Point, *a.Range)
+		return a.Range.Contains(b.Point)
 	default:
 		return rangesOverlap(*a.Range, *b.Range)
 	}
@@ -274,11 +273,11 @@ func contains(held, r types.Resource) bool {
 	case isPoint(held) || r.Whole:
 		return false
 	case isPoint(r):
-		return delta.InRange(r.Point, *held.Range)
+		return held.Range.Contains(r.Point)
 	}
 	h, x := *held.Range, *r.Range
-	lowOK := len(h.Low) == 0 || (len(x.Low) != 0 && delta.InLow(x.Low, h) && (h.LowIncl || !x.LowIncl || !bytes.Equal(x.Low, h.Low)))
-	highOK := len(h.High) == 0 || (len(x.High) != 0 && delta.InHigh(x.High, h) && (h.HighIncl || !x.HighIncl || !bytes.Equal(x.High, h.High)))
+	lowOK := len(h.Low) == 0 || (len(x.Low) != 0 && h.AboveLow(x.Low) && (h.LowIncl || !x.LowIncl || !bytes.Equal(x.Low, h.Low)))
+	highOK := len(h.High) == 0 || (len(x.High) != 0 && h.BelowHigh(x.High) && (h.HighIncl || !x.HighIncl || !bytes.Equal(x.High, h.High)))
 	return lowOK && highOK
 }
 

@@ -1,8 +1,27 @@
 # The Delta
 
-The Delta is everything an environment changed, kept in memory by `internal/delta` (implementation plan doc 04 §1).
+The Delta is everything an environment changed. The merge, the write rules, the pipelines, the events and the plug-ins
+reach it only through one interface, `Storage` (`internal/types/storage.go`), so where the rows are kept is a separate
+matter from what they mean.
 
-## Per table
+## The storage interface
+
+| Type | What it is |
+|---|---|
+| `Storage` | Every table's changed rows: `Begin` a transaction, `Restore` a change set at start, `Committed` for readers of the committed state, `Stats` and `Bytes` |
+| `StorageTx` | One transaction: its snapshot, `View` for reads, `Probe` for the questions a write asks, `Newest` for locking reads, `Write`, `Undo` for savepoints, `Publish` and `End` |
+| `StoredTable` | One table as a read sees it: which Source rows are hidden, rows by image, rows in index order |
+| `Write` | One change: the row it replaces and the new row, or a truncate and the like |
+
+A storage only keeps rows and answers questions about them. It never merges them with the Source: that is `internal/merge`.
+The core keeps each transaction's writes itself to build the change set, so the pipelines and events do not depend on
+the storage.
+
+An engine whose database server keeps the changed rows implements `StorageProvider`. Without one the core uses
+`internal/delta`, which keeps them in this process's memory and is described below. `tests/storage_test.go` holds a second,
+very simple storage, and the package's tests run on both.
+
+## The in-memory storage, per table
 
 | Tree | Ordered by | Holds |
 |---|---|---|
@@ -18,8 +37,8 @@ builds one. Range bounds compare as prefixes, so a bound on fewer key parts cove
 
 Every tree is a `tidwall/btree` B-tree whose `Copy()` is copy-on-write. The committed state is a `Root` of trees that
 are never mutated after publication. A transaction writes into a `Draft` forked from its snapshot root and records
-each change as an op; a commit re-applies the ops to the current trees under the commit lock, so commits of other
-rows in between are kept. Savepoints are op counts: restoring replays the earlier ops over the base. A cursor works on
+each write; a commit re-applies the writes to the current trees under the commit lock, so commits of other
+rows in between are kept. Savepoints are write counts: undoing replays the earlier writes over the base. A cursor works on
 its own copy of the trees, so it never sees writes made after it opened.
 
 ## The merge rule

@@ -6,7 +6,6 @@ package merge
 import (
 	"io"
 
-	"github.com/virtual-db/vdb-core/internal/delta"
 	"github.com/virtual-db/vdb-core/internal/txn"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
@@ -27,7 +26,7 @@ func (m *Merge) Lookup(tx *txn.Tx, t types.TableID, idx types.IndexID, keys []ty
 	if d.Kind == types.Provided {
 		return nil, &types.Error{Code: types.ErrRefused, Table: t, Msg: "provided tables are read by scans only"}
 	}
-	view, err := tx.View(t)
+	view, err := tx.View(t, locking(lk))
 	if err != nil {
 		return nil, err
 	}
@@ -39,10 +38,11 @@ func (m *Merge) Lookup(tx *txn.Tx, t types.TableID, idx types.IndexID, keys []ty
 		found:  make([]bool, len(keys)),
 	}
 	c.identity = idx == d.Identity && !c.whole
-	c.newer = newer(tx, t, lk)
 	c.source = hasSource(d, view)
-	if c.source && view != nil && d.ShadowsNeeded() && view.Len()+int(view.State.TouchedN) > 0 {
-		c.shadows = view.ShadowImages()
+	if c.source {
+		if c.shadows, err = shadows(d, view); err != nil {
+			return nil, err
+		}
 	}
 	return c, nil
 }
@@ -53,7 +53,7 @@ type lookupCursor struct {
 	m                       *Merge
 	tx                      *txn.Tx
 	d                       *types.TableDef
-	view                    *delta.Table
+	view                    types.StoredTable
 	idx                     types.IndexID
 	keys                    []types.Key
 	cols                    types.ColumnSet
@@ -65,10 +65,11 @@ type lookupCursor struct {
 
 	// Delta phase.
 	ki       int
-	it       rowIter
+	it       types.RowIter
 	answered bool
-	newer    *delta.Table // locking reads: the newer committed Delta
-	pending  []int        // keys the Delta did not decide
+	finds    []types.Found // identity lookups: the answers for keys from findAt on
+	findAt   int
+	pending  []int // keys the Delta did not decide
 
 	// Source phase.
 	pi    int     // next position in pending
@@ -155,49 +156,35 @@ func (c *lookupCursor) step(maxRows int) error {
 
 func (c *lookupCursor) deltaStep(maxRows int) error {
 	k := c.keys[c.ki]
-	if c.view == nil && c.newer == nil {
+	if c.view == nil {
 		return c.endKey(false)
 	}
 	if c.identity {
-		answered := false
-		var r *delta.DeltaRow
-		if c.view != nil {
-			if dr, ok := c.view.Get(k.Image); ok {
-				r = dr
-			} else if c.view.TouchedByImage(k.Image) {
-				answered = true
-			}
+		f, err := c.find()
+		if err != nil {
+			return err
 		}
-		if r == nil && !answered && c.newer != nil {
-			if dr, ok := c.newer.Get(k.Image); ok && fresh(c.view, dr) {
-				r = dr
-			}
-		}
-		if r != nil {
+		if f.Row != nil {
 			n := len(c.out.Rows)
-			if err := c.m.addDelta(c.tx, c.d, &c.out, r, uint32(c.ki), c.cols, c.lk, c.whole); err != nil {
+			if err := c.m.addDelta(c.tx, c.d, &c.out, f.Row, uint32(c.ki), c.cols, c.lk, c.whole); err != nil {
 				return err
 			}
 			c.found[c.ki] = len(c.out.Rows) > n
-			answered = true
 		}
-		return c.endKey(answered)
+		return c.endKey(f.Row != nil || f.Hidden)
 	}
 	if c.it == nil {
-		rng := types.ImageRange{Low: k.Image, High: k.Image, LowIncl: true, HighIncl: true}
-		var it rowIter = emptyIter{}
-		if c.view != nil {
-			it = c.view.IndexInRange(c.idx, rng, types.Forward)
+		it, err := c.view.ByIndex(c.idx, types.ImageRange{Low: k.Image, High: k.Image, LowIncl: true, HighIncl: true}, types.Forward)
+		if err != nil {
+			return err
 		}
-		if c.newer != nil {
-			it = &mergeIter{a: it, b: &freshIter{it: c.newer.IndexInRange(c.idx, rng, types.Forward), view: c.view},
-				idx: c.idx, forward: true}
-		}
-		c.it = it
-		c.answered = false
+		c.it, c.answered = it, false
 	}
 	for len(c.out.Rows) < maxRows {
-		r := c.it.Next()
+		r, err := c.it.Next()
+		if err != nil {
+			return err
+		}
 		if r == nil {
 			c.it.Close()
 			c.it = nil
@@ -217,6 +204,19 @@ func (c *lookupCursor) deltaStep(maxRows int) error {
 		}
 	}
 	return nil
+}
+
+// find returns the storage's answer for key ki, asking for one key batch at a time.
+func (c *lookupCursor) find() (types.Found, error) {
+	if c.ki >= c.findAt+len(c.finds) {
+		end := min(c.ki+c.m.cfg.KeyBatch, len(c.keys))
+		var err error
+		if c.finds, err = c.view.Find(c.keys[c.ki:end]); err != nil {
+			return types.Found{}, err
+		}
+		c.findAt = c.ki
+	}
+	return c.finds[c.ki-c.findAt], nil
 }
 
 // endKey finishes the Delta's answer for key ki. A key the Delta decides
@@ -316,17 +316,10 @@ func (c *lookupCursor) missingKeys(kis []int) error {
 	return nil
 }
 
-func (m *Merge) addDelta(tx *txn.Tx, d *types.TableDef, b *types.Batch, r *delta.DeltaRow, ki uint32, cols types.ColumnSet, lk *types.ReadLocks, whole bool) error {
-	if lk != nil && lk.Row != nil {
-		if err := lk.Row(d.ID, types.LockKey(r.SourceKey, r.Image)); err != nil {
-			return err
-		}
-		latest, _ := tx.Latest(d.ID, r.Image, nil)
-		if latest == nil {
-			return nil
-		}
-		r = latest
-		if err := probe(lk, d.ID, r.Row, nil); err != nil {
+func (m *Merge) addDelta(tx *txn.Tx, d *types.TableDef, b *types.Batch, r *types.StoredRow, ki uint32, cols types.ColumnSet, lk *types.ReadLocks, whole bool) error {
+	if locking(lk) {
+		var err error
+		if r, err = lockStored(tx, d.ID, r, lk); r == nil || err != nil {
 			return err
 		}
 	}
@@ -347,23 +340,28 @@ func (m *Merge) Count(tx *txn.Tx, t types.TableID) (uint64, bool, error) {
 	if d.Kind == types.Provided {
 		return 0, true, nil
 	}
-	view, err := tx.View(t)
+	view, err := tx.View(t, false)
 	if err != nil {
 		return 0, false, err
 	}
-	var deltaRows uint64
+	var rows, hidden int
 	if view != nil {
-		deltaRows = uint64(view.Len())
+		if rows, hidden, err = view.Size(); err != nil {
+			return 0, false, err
+		}
 	}
+	deltaRows := uint64(rows)
 	if !hasSource(d, view) {
 		return deltaRows, false, nil
 	}
-	var touched []*delta.Touched
-	if view != nil {
-		touched = view.TouchedKeys()
-	}
-	if len(touched) > m.cfg.CountDeclineKeys {
+	if hidden > m.cfg.CountDeclineKeys {
 		return 0, true, nil
+	}
+	var touched []types.TouchedInfo
+	if hidden > 0 {
+		if touched, err = view.HiddenKeys(); err != nil {
+			return 0, false, err
+		}
 	}
 	snap, err := tx.Source()
 	if err != nil {

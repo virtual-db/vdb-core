@@ -81,6 +81,34 @@ type (
 	DeltaReader       = types.DeltaReader
 )
 
+// The storage interface, for engines that keep changed rows in their own
+// database server (StorageProvider).
+type (
+	Storage     = types.Storage
+	StorageTx   = types.StorageTx
+	StoredTable = types.StoredTable
+	StoredRow   = types.StoredRow
+	RowIter     = types.RowIter
+	Verdict     = types.Verdict
+	Found       = types.Found
+	WriteProbe  = types.WriteProbe
+	UniqueKey   = types.UniqueKey
+	Write       = types.Write
+	WriteKind   = types.WriteKind
+)
+
+// The kinds of Write.
+const (
+	WritePut         = types.WritePut
+	WriteRemove      = types.WriteRemove
+	WriteTruncate    = types.WriteTruncate
+	WriteHide        = types.WriteHide
+	WriteCreateTable = types.WriteCreateTable
+	WriteDropTable   = types.WriteDropTable
+	WriteVersion     = types.WriteVersion
+	WriteReplaceAll  = types.WriteReplaceAll
+)
+
 // Constants.
 const (
 	OriginSource         = types.OriginSource

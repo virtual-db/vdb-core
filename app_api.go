@@ -27,6 +27,11 @@ func (a *App) UseDriver(s Server) *App {
 			a.txn.SetSource(src)
 		}
 	}
+	if sp, ok := s.(StorageProvider); ok {
+		if st := sp.Storage(); st != nil {
+			a.txn.SetStorage(st)
+		}
+	}
 	if mp, ok := s.(MemoryProber); ok {
 		a.mem.SetProbe(mp.MemoryProbe)
 	}

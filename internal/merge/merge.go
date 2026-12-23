@@ -6,7 +6,6 @@
 package merge
 
 import (
-	"github.com/virtual-db/vdb-core/internal/delta"
 	"github.com/virtual-db/vdb-core/internal/txn"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
@@ -57,18 +56,18 @@ func def(tx *txn.Tx, t types.TableID) (*types.TableDef, error) {
 }
 
 // hasSource reports whether a table reads from the Source.
-func hasSource(d *types.TableDef, view *delta.Table) bool {
+func hasSource(d *types.TableDef, view types.StoredTable) bool {
 	if d.Kind != types.Mirrored || d.Source == nil {
 		return false
 	}
-	if view != nil && view.State.Detached {
+	if view != nil && view.Detached() {
 		return false
 	}
 	return true
 }
 
-// identityImage returns a Delta row's image for index idx.
-func indexImage(r *delta.DeltaRow, idx types.IndexID) types.KeyImage {
+// indexImage returns a Delta row's image for index idx.
+func indexImage(r *types.StoredRow, idx types.IndexID) types.KeyImage {
 	if int(idx) < len(r.Images) && r.Images[idx] != nil {
 		return r.Images[idx]
 	}
@@ -78,7 +77,7 @@ func indexImage(r *delta.DeltaRow, idx types.IndexID) types.KeyImage {
 	return nil
 }
 
-func deltaRef(r *delta.DeltaRow, whole bool) types.RowRef {
+func deltaRef(r *types.StoredRow, whole bool) types.RowRef {
 	ref := types.RowRef{Origin: types.OriginDelta, PK: types.Key{Image: r.Image}, SourceKey: r.SourceKey}
 	if whole {
 		ref.Whole = r.Row
@@ -103,4 +102,33 @@ func batchBytes(rows []types.Row) int {
 		n += types.RowSize(r)
 	}
 	return n
+}
+
+// locking reports whether a read takes row locks. Such a read sees the newest
+// committed rows, not the snapshot: every row is read again after its lock.
+func locking(lk *types.ReadLocks) bool { return lk != nil && lk.Row != nil }
+
+// lockStored locks a stored row and returns its newest version, or nil when
+// it is gone.
+func lockStored(tx *txn.Tx, t types.TableID, r *types.StoredRow, lk *types.ReadLocks) (*types.StoredRow, error) {
+	if err := lk.Row(t, types.LockKey(r.SourceKey, r.Image)); err != nil {
+		return nil, err
+	}
+	r, err := tx.Newest(t, r.Image)
+	if r == nil || err != nil {
+		return nil, err
+	}
+	return r, probe(lk, t, r.Row, nil)
+}
+
+// shadows returns the shadow set of a view for a table that needs one.
+func shadows(d *types.TableDef, view types.StoredTable) ([]types.KeyImage, error) {
+	if view == nil || !d.ShadowsNeeded() {
+		return nil, nil
+	}
+	rows, hidden, err := view.Size()
+	if err != nil || rows+hidden == 0 {
+		return nil, err
+	}
+	return view.ShadowImages()
 }
