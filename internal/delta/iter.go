@@ -6,46 +6,9 @@
 package delta
 
 import (
-	"bytes"
-
 	"github.com/tidwall/btree"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
-
-// InLow reports whether img is at or after the range's low bound.
-func InLow(img types.KeyImage, r types.ImageRange) bool {
-	if len(r.Low) == 0 {
-		return true
-	}
-	p := img
-	if len(p) > len(r.Low) {
-		p = p[:len(r.Low)]
-	}
-	c := bytes.Compare(p, r.Low)
-	if r.LowIncl {
-		return c >= 0
-	}
-	return c > 0
-}
-
-// InHigh reports whether img is at or before the range's high bound.
-func InHigh(img types.KeyImage, r types.ImageRange) bool {
-	if len(r.High) == 0 {
-		return true
-	}
-	p := img
-	if len(p) > len(r.High) {
-		p = p[:len(r.High)]
-	}
-	c := bytes.Compare(p, r.High)
-	if r.HighIncl {
-		return c <= 0
-	}
-	return c < 0
-}
-
-// InRange reports whether img lies within r.
-func InRange(img types.KeyImage, r types.ImageRange) bool { return InLow(img, r) && InHigh(img, r) }
 
 // successor returns the smallest byte string greater than every string with prefix p.
 func successor(p []byte) []byte {
@@ -61,9 +24,9 @@ func successor(p []byte) []byte {
 
 // Iter yields Delta rows in image order within one range.
 type Iter struct {
-	rows  *btree.BTreeG[*DeltaRow]
+	rows  *btree.BTreeG[*types.StoredRow]
 	idx   *btree.BTreeG[IndexEntry]
-	it    btree.IterG[*DeltaRow]
+	it    btree.IterG[*types.StoredRow]
 	ix    btree.IterG[IndexEntry]
 	rng   types.ImageRange
 	dir   types.Direction
@@ -89,43 +52,43 @@ func (t *Table) IndexInRange(id types.IndexID, r types.ImageRange, dir types.Dir
 }
 
 // Next returns the next row, or nil at the end.
-func (it *Iter) Next() *DeltaRow {
+func (it *Iter) Next() (*types.StoredRow, error) {
 	if it.done {
-		return nil
+		return nil, nil
 	}
 	for {
 		img, row, ok := it.step()
 		if !ok {
 			it.done = true
 			it.release()
-			return nil
+			return nil, nil
 		}
 		if it.dir == types.Forward {
-			if !InHigh(img, it.rng) {
+			if !it.rng.BelowHigh(img) {
 				it.done = true
 				it.release()
-				return nil
+				return nil, nil
 			}
-			if !InLow(img, it.rng) {
+			if !it.rng.AboveLow(img) {
 				continue
 			}
 		} else {
-			if !InLow(img, it.rng) {
+			if !it.rng.AboveLow(img) {
 				it.done = true
 				it.release()
-				return nil
+				return nil, nil
 			}
-			if !InHigh(img, it.rng) {
+			if !it.rng.BelowHigh(img) {
 				continue
 			}
 		}
 		if row != nil {
-			return row
+			return row, nil
 		}
 	}
 }
 
-func (it *Iter) step() (types.KeyImage, *DeltaRow, bool) {
+func (it *Iter) step() (types.KeyImage, *types.StoredRow, bool) {
 	if it.idx != nil {
 		var ok bool
 		if !it.start {
@@ -140,7 +103,7 @@ func (it *Iter) step() (types.KeyImage, *DeltaRow, bool) {
 			return nil, nil, false
 		}
 		e := it.ix.Item()
-		r, _ := it.rows.Get(&DeltaRow{Image: e.PK})
+		r, _ := it.rows.Get(&types.StoredRow{Image: e.PK})
 		return e.Img, r, true
 	}
 	var ok bool
@@ -164,13 +127,13 @@ func (it *Iter) seekRows() bool {
 		if len(it.rng.Low) == 0 {
 			return it.it.First()
 		}
-		return it.it.Seek(&DeltaRow{Image: it.rng.Low})
+		return it.it.Seek(&types.StoredRow{Image: it.rng.Low})
 	}
 	if len(it.rng.High) == 0 {
 		return it.it.Last()
 	}
 	succ := successor(it.rng.High)
-	if succ == nil || !it.it.Seek(&DeltaRow{Image: succ}) {
+	if succ == nil || !it.it.Seek(&types.StoredRow{Image: succ}) {
 		return it.it.Last()
 	}
 	return it.it.Prev()

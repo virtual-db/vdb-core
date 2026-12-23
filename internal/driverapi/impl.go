@@ -8,7 +8,6 @@ import (
 	"fmt"
 
 	"github.com/virtual-db/vdb-core/internal/catalog"
-	"github.com/virtual-db/vdb-core/internal/delta"
 	"github.com/virtual-db/vdb-core/internal/framework"
 	"github.com/virtual-db/vdb-core/internal/lock"
 	"github.com/virtual-db/vdb-core/internal/memory"
@@ -159,7 +158,7 @@ func (a *Impl) QueryCompleted(connID uint64, q types.QueryInfo) {
 }
 
 // DeltaStats reports the Delta's counters.
-func (a *Impl) DeltaStats() types.DeltaStats { return a.txn.Store().Stats() }
+func (a *Impl) DeltaStats() types.DeltaStats { return a.txn.Storage().Stats() }
 
 // LockStats reports the lock manager's counters.
 func (a *Impl) LockStats() types.LockStats { return a.txn.Locks().Stats() }
@@ -177,35 +176,7 @@ func (a *Impl) Emit(event string, payload any) { a.p.Emit(event, payload) }
 func (a *Impl) HasHandlers(point string) bool { return a.p.HasHandlers(point) }
 
 // Delta returns a stable read of the committed Delta.
-func (a *Impl) Delta() types.DeltaReader { return reader{a.txn.Store().Snapshot()} }
-
-type reader struct{ r *delta.Root }
-
-func (d reader) Tables() []types.TableID { return d.r.Tables() }
-
-func (d reader) Rows(t types.TableID, fn func(types.DeltaRowInfo) bool) {
-	tb := d.r.Table(t)
-	if tb == nil {
-		return
-	}
-	for _, r := range tb.Copy().Rows() {
-		if !fn(types.DeltaRowInfo{Table: t, Image: r.Image, Row: r.Row, Origin: r.Origin, SourceKey: r.SourceKey}) {
-			return
-		}
-	}
-}
-
-func (d reader) Touched(t types.TableID, fn func(types.TouchedInfo) bool) {
-	tb := d.r.Table(t)
-	if tb == nil {
-		return
-	}
-	for _, tc := range tb.Copy().TouchedKeys() {
-		if !fn(types.TouchedInfo{Table: t, Key: tc.Key, Count: tc.Count}) {
-			return
-		}
-	}
-}
+func (a *Impl) Delta() types.DeltaReader { return a.txn.Storage().Committed() }
 
 // Runner adapts the framework pipeline to session.Runner.
 type Runner struct{ Pipe *framework.Pipeline }

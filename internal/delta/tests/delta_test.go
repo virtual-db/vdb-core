@@ -12,15 +12,22 @@ import (
 	"github.com/virtual-db/vdb-core/internal/types"
 )
 
-func row(img string) *DeltaRow {
-	return &DeltaRow{Image: types.KeyImage(img), Row: types.Row{{B: []byte(img)}}, Images: []types.KeyImage{types.KeyImage(img)}}
+func row(img string) *types.StoredRow {
+	return &types.StoredRow{Image: types.KeyImage(img), Row: types.Row{{B: []byte(img)}}, Images: []types.KeyImage{types.KeyImage(img)}}
 }
 
-func put(t types.TableID, img string) Op { return Op{Kind: OpPutRow, Table: t, Row: row(img)} }
+func put(t types.TableID, img string) *types.Write {
+	return &types.Write{Kind: types.WritePut, Table: t, Row: row(img)}
+}
+
+func hide(t types.TableID, key string, keyless bool) *types.Write {
+	return &types.Write{Kind: types.WriteRemove, Table: t, Keyless: keyless,
+		Old: &types.RowRef{Origin: types.OriginSource, SourceKey: types.SourceKey(key)}}
+}
 
 func images(it *Iter) []string {
 	var out []string
-	for r := it.Next(); r != nil; r = it.Next() {
+	for r, _ := it.Next(); r != nil; r, _ = it.Next() {
 		out = append(out, string(r.Image))
 	}
 	return out
@@ -28,7 +35,7 @@ func images(it *Iter) []string {
 
 func TestSnapshotIsolationAndPublish(t *testing.T) {
 	s := NewStore()
-	if err := s.Publish([]Op{put(1, "b")}, 1); err != nil {
+	if err := s.Publish([]*types.Write{put(1, "b")}, 1); err != nil {
 		t.Fatal(err)
 	}
 	snap := s.Snapshot()
@@ -52,7 +59,7 @@ func TestSnapshotIsolationAndPublish(t *testing.T) {
 
 func TestStableIteratorAndRanges(t *testing.T) {
 	s := NewStore()
-	s.Publish([]Op{put(1, "a1"), put(1, "a2"), put(1, "b1"), put(1, "c1")}, 1)
+	s.Publish([]*types.Write{put(1, "a1"), put(1, "a2"), put(1, "b1"), put(1, "c1")}, 1)
 	d := s.Snapshot().Fork()
 	d.Apply(put(1, "a3"))
 	it := d.Table(1).RowsInRange(types.ImageRange{Low: types.KeyImage("a"), High: types.KeyImage("a"), LowIncl: true, HighIncl: true}, types.Forward)
@@ -73,9 +80,9 @@ func TestStableIteratorAndRanges(t *testing.T) {
 func TestTouchedCountsAndRestore(t *testing.T) {
 	s := NewStore()
 	d := s.Snapshot().Fork()
-	d.Apply(Op{Kind: OpTouch, Table: 2, Key: types.SourceKey("row"), Whole: true, Delta: 1})
+	d.Apply(hide(2, "row", true))
 	m := d.Mark()
-	d.Apply(Op{Kind: OpTouch, Table: 2, Key: types.SourceKey("row"), Whole: true, Delta: 1})
+	d.Apply(hide(2, "row", true))
 	if n, _ := d.Table(2).IsTouched(types.SourceKey("row")); n != 2 {
 		t.Fatalf("count = %d", n)
 	}
@@ -90,10 +97,10 @@ func TestTouchedCountsAndRestore(t *testing.T) {
 
 func TestTruncateDetaches(t *testing.T) {
 	s := NewStore()
-	s.Publish([]Op{put(3, "x"), {Kind: OpTouch, Table: 3, Key: types.SourceKey("k")}}, 1)
-	s.Publish([]Op{{Kind: OpTruncate, Table: 3}}, 2)
+	s.Publish([]*types.Write{put(3, "x"), hide(3, "k", false)}, 1)
+	s.Publish([]*types.Write{{Kind: types.WriteTruncate, Table: 3}}, 2)
 	tb := s.Snapshot().Table(3)
-	if tb.Len() != 0 || len(tb.TouchedKeys()) != 0 || !tb.State.Detached {
+	if tb.Len() != 0 || tb.State.TouchedN != 0 || !tb.State.Detached {
 		t.Fatal("truncate clears rows and touched keys and detaches")
 	}
 }

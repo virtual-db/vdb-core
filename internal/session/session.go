@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/virtual-db/vdb-core/internal/delta"
 	"github.com/virtual-db/vdb-core/internal/merge"
 	"github.com/virtual-db/vdb-core/internal/payloads"
 	"github.com/virtual-db/vdb-core/internal/points"
@@ -538,14 +537,14 @@ func (s *Session) stage(c types.CatalogChange) (types.TableID, error) {
 			c.Table.Version = 1
 		}
 		if c.Table.Kind == types.Local || c.Table.Kind == types.Provided {
-			if err := tx.Apply(delta.Op{Kind: delta.OpCreateTable, Table: c.Table.ID, TKind: c.Table.Kind, Version: c.Table.Version}); err != nil {
+			if err := tx.Write(&types.Write{Kind: types.WriteCreateTable, Table: c.Table.ID, TKind: c.Table.Kind, Version: c.Table.Version}); err != nil {
 				return 0, types.AsError(err)
 			}
 		}
 		tx.Stage(c)
 		return c.Table.ID, nil
 	case types.DropTable:
-		if err := tx.Apply(delta.Op{Kind: delta.OpDropTable, Table: c.ID}); err != nil {
+		if err := tx.Write(&types.Write{Kind: types.WriteDropTable, Table: c.ID}); err != nil {
 			return 0, types.AsError(err)
 		}
 		tx.Stage(c)
@@ -564,7 +563,7 @@ func (s *Session) stage(c types.CatalogChange) (types.TableID, error) {
 			c.Table.Source = cur.Source
 		}
 		c.Table.Version = cur.Version + 1
-		if err := tx.Apply(delta.Op{Kind: delta.OpSetVersion, Table: c.ID, TKind: cur.Kind, Version: c.Table.Version}); err != nil {
+		if err := tx.Write(&types.Write{Kind: types.WriteVersion, Table: c.ID, TKind: cur.Kind, Version: c.Table.Version}); err != nil {
 			return 0, types.AsError(err)
 		}
 		tx.Stage(c)
@@ -581,30 +580,36 @@ func (s *Session) AlterRows(t types.TableID) types.Cursor {
 	if err != nil {
 		return errCursor{err}
 	}
-	view, err := tx.View(t)
+	view, err := tx.View(t, false)
 	if err != nil {
 		return errCursor{err}
 	}
 	s.alterRefs, s.alterRows, s.alterPut = nil, nil, 0
-	var rows []*delta.DeltaRow
+	c := &alterCursor{s: s}
 	if view != nil {
-		rows = view.Rows()
+		if c.rows, err = view.ByIdentity(types.ImageRange{}, types.Forward); err != nil {
+			return errCursor{err}
+		}
 	}
-	return &alterCursor{s: s, rows: rows}
+	return c
 }
 
 type alterCursor struct {
 	s    *Session
-	rows []*delta.DeltaRow
-	i    int
+	rows types.RowIter // nil when there are none
 }
 
 func (c *alterCursor) Next(maxRows, maxBytes int) (types.Batch, error) {
 	var b types.Batch
 	size := 0
-	for c.i < len(c.rows) {
-		r := c.rows[c.i]
-		c.i++
+	for c.rows != nil {
+		r, err := c.rows.Next()
+		if err != nil {
+			return types.Batch{}, err
+		}
+		if r == nil {
+			break
+		}
 		ref := types.RowRef{Origin: r.Origin, PK: types.Key{Image: r.Image}, SourceKey: r.SourceKey}
 		b.Rows = append(b.Rows, r.Row)
 		b.Refs = append(b.Refs, ref)
@@ -620,7 +625,12 @@ func (c *alterCursor) Next(maxRows, maxBytes int) (types.Batch, error) {
 	return b, nil
 }
 
-func (c *alterCursor) Close() error { return nil }
+func (c *alterCursor) Close() error {
+	if c.rows != nil {
+		c.rows.Close()
+	}
+	return nil
+}
 
 type errCursor struct{ err error }
 
@@ -638,7 +648,7 @@ func (s *Session) AlterPut(t types.TableID, rows []types.Row, images [][]types.K
 	if !ok {
 		return &types.Error{Code: types.ErrRefused, Table: t, Msg: "unknown table"}
 	}
-	var drs []*delta.DeltaRow
+	var drs []*types.StoredRow
 	for i, row := range rows {
 		k := s.alterPut + i
 		var ref types.RowRef
@@ -653,15 +663,15 @@ func (s *Session) AlterPut(t types.TableID, rows []types.Row, images [][]types.K
 		if d.Identity != types.WholeRow && int(d.Identity) < len(ims) && ims[d.Identity] != nil {
 			img = ims[d.Identity]
 		}
-		drs = append(drs, &delta.DeltaRow{Image: img, Row: types.CloneRow(row), Origin: ref.Origin, SourceKey: ref.SourceKey, Images: ims})
+		drs = append(drs, &types.StoredRow{Image: img, Row: types.CloneRow(row), Origin: ref.Origin, SourceKey: ref.SourceKey, Images: ims})
 	}
 	first := s.alterPut == 0
 	s.alterPut += len(rows)
 	if first {
-		return types.AsErrorOrNil(tx.Apply(delta.Op{Kind: delta.OpReplaceRows, Table: t, Rows: drs, TKind: d.Kind, Version: d.Version}))
+		return types.AsErrorOrNil(tx.Write(&types.Write{Kind: types.WriteReplaceAll, Table: t, Rows: drs, TKind: d.Kind, Version: d.Version}))
 	}
 	for _, r := range drs {
-		if err := tx.Apply(delta.Op{Kind: delta.OpPutRow, Table: t, Row: r, TKind: d.Kind, Version: d.Version}); err != nil {
+		if err := tx.Write(&types.Write{Kind: types.WritePut, Table: t, Row: r, TKind: d.Kind, Version: d.Version}); err != nil {
 			return types.AsError(err)
 		}
 	}

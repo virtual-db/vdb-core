@@ -12,7 +12,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/virtual-db/vdb-core/internal/delta"
 	. "github.com/virtual-db/vdb-core/internal/lock"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
@@ -29,12 +28,12 @@ func refOverlap(a, b types.Resource) bool {
 	case pt(a) && pt(b):
 		return string(a.Point) == string(b.Point)
 	case pt(a):
-		return delta.InRange(a.Point, *b.Range)
+		return b.Range.Contains(a.Point)
 	case pt(b):
-		return delta.InRange(b.Point, *a.Range)
+		return a.Range.Contains(b.Point)
 	}
 	x, y := *a.Range, *b.Range
-	return (len(x.Low) == 0 || delta.InHigh(x.Low, y)) && (len(y.Low) == 0 || delta.InHigh(y.Low, x))
+	return (len(x.Low) == 0 || y.BelowHigh(x.Low)) && (len(y.Low) == 0 || x.BelowHigh(y.Low))
 }
 
 func randImg(r *rand.Rand) types.KeyImage {

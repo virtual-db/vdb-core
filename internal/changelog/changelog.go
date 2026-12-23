@@ -1,4 +1,4 @@
-// Package changelog turns a transaction's recorded Delta operations into a
+// Package changelog turns a transaction's writes into a
 // change set and back (implementation plan doc 06 §2). Change sets carry
 // commit sequence numbers; persistence subscribes to them through ordinary
 // pipeline handlers (sync) or event subscribers (async), and restores them at
@@ -6,9 +6,9 @@
 package changelog
 
 import (
+	"bytes"
 	"sync/atomic"
 
-	"github.com/virtual-db/vdb-core/internal/delta"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
 
@@ -34,32 +34,40 @@ func (s *Sequence) Advance(seq uint64) {
 	}
 }
 
-// FromOps builds a change set from Delta ops, in write order.
-func FromOps(seq uint64, kind types.ChangeKind, ops []delta.Op) *types.ChangeSet {
+// FromWrites builds a change set from writes, in the order they were made.
+func FromWrites(seq uint64, kind types.ChangeKind, ws []*types.Write) *types.ChangeSet {
 	cs := &types.ChangeSet{V: FormatVersion, Seq: seq, Kind: kind}
-	for _, op := range ops {
-		switch op.Kind {
-		case delta.OpPutRow:
-			cs.Rows = append(cs.Rows, types.RowChange{Table: op.Table, Op: types.RowPut, Image: op.Row.Image,
-				Origin: op.Row.Origin, SourceKey: op.Row.SourceKey, Row: op.Row.Row, Images: op.Row.Images})
-		case delta.OpDelRow:
-			cs.Rows = append(cs.Rows, types.RowChange{Table: op.Table, Op: types.RowDelete, Image: op.Image})
-		case delta.OpTouch:
-			d := op.Delta
-			if !op.Whole {
-				d = 1
+	hide := func(w *types.Write, n int32) {
+		cs.Touched = append(cs.Touched, types.TouchChange{Table: w.Table, Key: w.Old.SourceKey, Image: w.Old.PK.Image, Delta: n, Whole: w.Keyless})
+	}
+	put := func(t types.TableID, r *types.StoredRow) {
+		cs.Rows = append(cs.Rows, types.RowChange{Table: t, Op: types.RowPut, Image: r.Image,
+			Origin: r.Origin, SourceKey: r.SourceKey, Row: r.Row, Images: r.Images})
+	}
+	for _, w := range ws {
+		switch w.Kind {
+		case types.WritePut, types.WriteRemove:
+			if w.Old != nil {
+				if w.Old.Origin == types.OriginSource {
+					hide(w, 1)
+				} else if w.Row == nil || !bytes.Equal(w.Old.PK.Image, w.Row.Image) {
+					cs.Rows = append(cs.Rows, types.RowChange{Table: w.Table, Op: types.RowDelete, Image: w.Old.PK.Image})
+				}
 			}
-			cs.Touched = append(cs.Touched, types.TouchChange{Table: op.Table, Key: op.Key, Image: op.Image, Delta: d, Whole: op.Whole})
-		case delta.OpTruncate:
-			cs.Rows = dropTable(cs.Rows, op.Table)
-			cs.Touched = dropTouches(cs.Touched, op.Table)
-			cs.Truncate = append(cs.Truncate, op.Table)
-		case delta.OpReplaceRows:
-			cs.Rows = dropTable(cs.Rows, op.Table)
-			cs.Replaced = append(cs.Replaced, op.Table)
-			for _, r := range op.Rows {
-				cs.Rows = append(cs.Rows, types.RowChange{Table: op.Table, Op: types.RowPut, Image: r.Image,
-					Origin: r.Origin, SourceKey: r.SourceKey, Row: r.Row, Images: r.Images})
+			if w.Row != nil {
+				put(w.Table, w.Row)
+			}
+		case types.WriteHide:
+			hide(w, w.Count)
+		case types.WriteTruncate:
+			cs.Rows = dropTable(cs.Rows, w.Table)
+			cs.Touched = dropTouches(cs.Touched, w.Table)
+			cs.Truncate = append(cs.Truncate, w.Table)
+		case types.WriteReplaceAll:
+			cs.Rows = dropTable(cs.Rows, w.Table)
+			cs.Replaced = append(cs.Replaced, w.Table)
+			for _, r := range w.Rows {
+				put(w.Table, r)
 			}
 		}
 	}
@@ -86,26 +94,28 @@ func dropTouches(ts []types.TouchChange, t types.TableID) []types.TouchChange {
 	return out
 }
 
-// ToOps turns a change set's row, touch and truncate changes back into Delta
-// ops for replay. Catalog changes are replayed by the catalog.
-func ToOps(cs *types.ChangeSet) []delta.Op {
-	var ops []delta.Op
+// ToWrites turns a change set's row, touch and truncate changes back into
+// writes for replay. Catalog changes are replayed by the catalog.
+func ToWrites(cs *types.ChangeSet) []*types.Write {
+	var ws []*types.Write
 	for _, t := range cs.Truncate {
-		ops = append(ops, delta.Op{Kind: delta.OpTruncate, Table: t})
+		ws = append(ws, &types.Write{Kind: types.WriteTruncate, Table: t})
 	}
 	for _, t := range cs.Replaced {
-		ops = append(ops, delta.Op{Kind: delta.OpReplaceRows, Table: t})
+		ws = append(ws, &types.Write{Kind: types.WriteReplaceAll, Table: t})
 	}
 	for _, tc := range cs.Touched {
-		ops = append(ops, delta.Op{Kind: delta.OpTouch, Table: tc.Table, Key: tc.Key, Image: tc.Image, Delta: tc.Delta, Whole: tc.Whole})
+		ws = append(ws, &types.Write{Kind: types.WriteHide, Table: tc.Table, Count: tc.Delta, Keyless: tc.Whole,
+			Old: &types.RowRef{Origin: types.OriginSource, SourceKey: tc.Key, PK: types.Key{Image: tc.Image}}})
 	}
 	for _, rc := range cs.Rows {
 		if rc.Op == types.RowDelete {
-			ops = append(ops, delta.Op{Kind: delta.OpDelRow, Table: rc.Table, Image: rc.Image})
+			ws = append(ws, &types.Write{Kind: types.WriteRemove, Table: rc.Table,
+				Old: &types.RowRef{Origin: types.OriginDelta, PK: types.Key{Image: rc.Image}}})
 			continue
 		}
-		ops = append(ops, delta.Op{Kind: delta.OpPutRow, Table: rc.Table, Row: &delta.DeltaRow{
+		ws = append(ws, &types.Write{Kind: types.WritePut, Table: rc.Table, Row: &types.StoredRow{
 			Image: rc.Image, Row: rc.Row, Origin: rc.Origin, SourceKey: rc.SourceKey, Images: rc.Images}})
 	}
-	return ops
+	return ws
 }
