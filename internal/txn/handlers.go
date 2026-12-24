@@ -29,6 +29,7 @@ func (h *Handlers) Register(r framework.Registrar) error {
 		{points.PointTransactionCommitBuildContext, framework.BuildContext},
 		{points.PointTransactionRollbackBuildContext, framework.BuildContext},
 		{points.PointTransactionCommitApply, h.CommitApply},
+		{points.PointTransactionRollbackApply, h.RollbackApply},
 	} {
 		if err := r.Attach(reg.point, 10, reg.fn); err != nil {
 			return fmt.Errorf("txn: attach %q: %w", reg.point, err)
@@ -51,6 +52,18 @@ func (h *Handlers) CommitApply(ctx any, p any) (any, any, error) {
 		if err := h.M.Publish(tx, pl.Change); err != nil {
 			return ctx, nil, fmt.Errorf("transaction.commit.apply: %w", err)
 		}
+	}
+	return ctx, pl, nil
+}
+
+// RollbackApply rolls the transaction back. A savepoint is already undone.
+func (h *Handlers) RollbackApply(ctx any, p any) (any, any, error) {
+	pl, err := payloads.Decode[payloads.TransactionRollbackPayload](p)
+	if err != nil {
+		return ctx, nil, fmt.Errorf("transaction.rollback.apply: %w", err)
+	}
+	if tx, ok := h.M.Pending(pl.ConnectionID); ok && pl.Savepoint == "" {
+		tx.Rollback()
 	}
 	return ctx, pl, nil
 }

@@ -34,8 +34,10 @@ type Tx struct {
 	savepoints []savepoint
 	ddl        []types.CatalogChange
 
-	Killed <-chan struct{}
-	done   bool
+	Killed    <-chan struct{}
+	published bool // the changes are visible to others: too late to roll back
+	told      bool // the event of the running end pipeline was raised
+	done      bool
 }
 
 // Manager returns the transaction's manager.
@@ -90,8 +92,16 @@ func (tx *Tx) Savepoint(name string) {
 	tx.savepoints = append(tx.savepoints, savepoint{name: name, mark: len(tx.writes), ddl: len(tx.ddl)})
 }
 
-// RollbackTo undoes to a named savepoint and drops later ones.
+// RollbackTo undoes to a named savepoint, drops later ones, then runs the
+// vdb.transaction.rollback pipeline.
 func (tx *Tx) RollbackTo(name string) error {
+	if err := tx.undoTo(name); err != nil {
+		return err
+	}
+	return tx.m.runRollback(tx, name)
+}
+
+func (tx *Tx) undoTo(name string) error {
 	for i := len(tx.savepoints) - 1; i >= 0; i-- {
 		if tx.savepoints[i].name == name {
 			if err := tx.restore(tx.savepoints[i]); err != nil {
@@ -233,7 +243,18 @@ func (tx *Tx) Wrote() bool { return len(tx.writes) > 0 || len(tx.ddl) > 0 }
 // Done reports whether the transaction has ended.
 func (tx *Tx) Done() bool { return tx.done }
 
-// Rollback discards the writes, tells the engine and closes the Source snapshot.
+// Abort rolls the transaction back through the vdb.transaction.rollback
+// pipeline, whose apply handler calls Rollback. A handler cannot keep it from
+// rolling back; its error is returned.
+func (tx *Tx) Abort() error {
+	if tx.done {
+		return nil
+	}
+	return tx.m.runRollback(tx, "")
+}
+
+// Rollback discards the writes, tells the engine and closes the Source
+// snapshot. It runs no pipeline and raises no event.
 func (tx *Tx) Rollback() {
 	if tx.done {
 		return

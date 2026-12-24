@@ -11,12 +11,21 @@ import (
 
 	"github.com/virtual-db/vdb-core/internal/catalog"
 	"github.com/virtual-db/vdb-core/internal/changelog"
+	"github.com/virtual-db/vdb-core/internal/payloads"
+	"github.com/virtual-db/vdb-core/internal/points"
 	"github.com/virtual-db/vdb-core/internal/types"
 )
 
 // CommitFunc runs the vdb.transaction.commit pipeline for a change set. Its
 // apply handler calls Manager.Publish. An error fails the commit.
 type CommitFunc func(tx *Tx, cs *types.ChangeSet) error
+
+// RollbackFunc runs the vdb.transaction.rollback pipeline. Its apply handler
+// calls Tx.Rollback, except for a savepoint, which is already undone.
+type RollbackFunc func(tx *Tx, savepoint string) error
+
+// EmitFunc raises an event.
+type EmitFunc func(event string, payload any)
 
 // Manager owns the storage of changed rows, the commit lock and the
 // commit sequence. Safe for concurrent use.
@@ -28,10 +37,12 @@ type Manager struct {
 	commitMu sync.RWMutex
 	nextTx   atomic.Uint64
 	commit   CommitFunc
+	rollback RollbackFunc
+	emit     EmitFunc
 	onEnd    func(tx uint64) // the engine's hook
 
 	mu      sync.Mutex
-	pending map[uint64]*Tx // by connection id, while its commit pipeline runs
+	pending map[uint64]*Tx // by connection id, while its commit or rollback pipeline runs
 }
 
 // New returns a manager.
@@ -45,6 +56,12 @@ func (m *Manager) SetSource(s types.Source) { m.source = s }
 
 // SetCommit installs the function that runs the commit pipeline.
 func (m *Manager) SetCommit(f CommitFunc) { m.commit = f }
+
+// SetRollback installs the function that runs the rollback pipeline.
+func (m *Manager) SetRollback(f RollbackFunc) { m.rollback = f }
+
+// SetEmit installs the function that raises an event.
+func (m *Manager) SetEmit(f EmitFunc) { m.emit = f }
 
 // SetStorage replaces the storage. Called before the first transaction.
 func (m *Manager) SetStorage(s types.Storage) { m.store = s }
@@ -74,6 +91,11 @@ func (m *Manager) Begin(info types.SessionInfo, ctx types.StmtContext) *Tx {
 // from its writes, run the commit pipeline (whose apply handler publishes),
 // release the commit lock, tell the engine, which drops its locks,
 // then close the Source snapshot.
+//
+// The event tells what happened. A commit that was refused or failed before
+// its changes were published is rolled back, through the rollback pipeline. A
+// handler that fails after that cannot undo the commit: committed is raised,
+// and the handler's error returned.
 func (tx *Tx) Commit() error {
 	if tx.done {
 		return nil
@@ -87,32 +109,82 @@ func (tx *Tx) Commit() error {
 	seq := m.Seq.Next()
 	cs := changelog.FromWrites(seq, types.ChangeCommit, tx.writes)
 	cs.Catalog = append(cs.Catalog, tx.ddl...)
-	m.mu.Lock()
-	m.pending[tx.Info.ConnID] = tx
-	m.mu.Unlock()
+	m.setPending(tx)
 	var err error
 	if m.commit != nil {
 		err = m.commit(tx, cs)
 	} else {
 		err = m.Publish(tx, cs)
 	}
-	m.mu.Lock()
-	delete(m.pending, tx.Info.ConnID)
-	m.mu.Unlock()
+	m.clearPending(tx)
 	m.commitMu.Unlock()
 	if err != nil {
-		tx.Rollback()
-		return fmt.Errorf("txn.commit: %w", err)
+		err = fmt.Errorf("txn.commit: %w", err)
+		if !tx.published {
+			_ = tx.Abort() // the commit's own error is the one to report
+			return err
+		}
+		if !tx.told {
+			m.raise(points.EventTransactionCommitted, payloads.TransactionCommitPayload{ConnectionID: tx.Info.ConnID, Change: cs})
+		}
 	}
 	tx.done = true
 	tx.st.End()
 	m.ended(tx.ID)
 	tx.dropPair()
-	return nil
+	return err
 }
 
-// Pending returns the transaction committing on a connection, for the commit
-// pipeline's apply handler.
+// runRollback runs the rollback pipeline and makes sure of what it is for:
+// when it returns, the transaction is rolled back and the event raised,
+// also when a handler failed on the way.
+func (m *Manager) runRollback(tx *Tx, savepoint string) error {
+	m.setPending(tx)
+	var err error
+	if m.rollback != nil {
+		err = m.rollback(tx, savepoint)
+	}
+	m.clearPending(tx)
+	if savepoint == "" {
+		tx.Rollback()
+	}
+	if !tx.told {
+		m.raise(points.EventTransactionRolledback, payloads.TransactionRollbackPayload{ConnectionID: tx.Info.ConnID, Savepoint: savepoint})
+	}
+	return err
+}
+
+func (m *Manager) raise(event string, payload any) {
+	if m.emit != nil {
+		m.emit(event, payload)
+	}
+}
+
+// Told notes that the pipeline running for a connection's transaction has
+// raised its event.
+func (m *Manager) Told(connID uint64) {
+	if tx, ok := m.Pending(connID); ok {
+		tx.told = true
+	}
+}
+
+func (m *Manager) setPending(tx *Tx) {
+	tx.told = false
+	m.mu.Lock()
+	m.pending[tx.Info.ConnID] = tx
+	m.mu.Unlock()
+}
+
+func (m *Manager) clearPending(tx *Tx) {
+	m.mu.Lock()
+	if m.pending[tx.Info.ConnID] == tx {
+		delete(m.pending, tx.Info.ConnID)
+	}
+	m.mu.Unlock()
+}
+
+// Pending returns the transaction that is committing or rolling back on a
+// connection, for the apply handlers of those pipelines.
 func (m *Manager) Pending(connID uint64) (*Tx, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -126,6 +198,7 @@ func (m *Manager) Publish(tx *Tx, cs *types.ChangeSet) error {
 	if err := tx.st.Publish(cs.Seq); err != nil {
 		return err
 	}
+	tx.published = true
 	for _, c := range tx.ddl {
 		if err := m.catalog.Apply(c); err != nil {
 			return err
