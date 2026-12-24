@@ -8,6 +8,7 @@ import (
 	"github.com/virtual-db/vdb-core/internal/framework"
 	"github.com/virtual-db/vdb-core/internal/payloads"
 	"github.com/virtual-db/vdb-core/internal/points"
+	"github.com/virtual-db/vdb-core/internal/types"
 )
 
 // Handlers fires the standard vdb.* events from pipeline emit points.
@@ -117,15 +118,50 @@ func (h *Handlers) TransactionRolledBack(ctx any, p any) (any, any, error) {
 	return ctx, payload, nil
 }
 
-// RecordInserted fires vdb.record.inserted from vdb.write.insert.emit.
+// RecordInserted fires vdb.record.inserted from vdb.write.insert.emit, for the
+// rows that were stored. A row that was refused, such as a duplicate key, is
+// not in the event, and there is no event when every row was refused. The
+// pipeline's payload keeps them all: the engine reads each row's result.
 func (h *Handlers) RecordInserted(ctx any, p any) (any, any, error) {
 	hctx := ctx.(framework.HandlerContext)
 	payload, err := payloads.Decode[payloads.WriteInsertPayload](p)
 	if err != nil {
 		return ctx, nil, fmt.Errorf("write.insert.emit: %w", err)
 	}
-	hctx.Global.Bus().Emit(points.EventRecordInserted, payload, hctx)
+	if stored := storedRows(payload); len(stored.Rows) > 0 {
+		hctx.Global.Bus().Emit(points.EventRecordInserted, stored, hctx)
+	}
 	return ctx, payload, nil
+}
+
+// storedRows returns p without the rows its Results refuse. p's own slices
+// are not changed.
+func storedRows(p payloads.WriteInsertPayload) payloads.WriteInsertPayload {
+	refused := func(i int) bool { return i < len(p.Results) && p.Results[i].Err != nil }
+	n := 0
+	for i := range p.Rows {
+		if !refused(i) {
+			n++
+		}
+	}
+	if n == len(p.Rows) {
+		return p
+	}
+	out := p
+	out.Rows, out.Images, out.Results = make([]types.Row, 0, n), nil, make([]types.WriteResult, 0, n)
+	for i, row := range p.Rows {
+		if refused(i) {
+			continue
+		}
+		out.Rows = append(out.Rows, row)
+		if i < len(p.Images) {
+			out.Images = append(out.Images, p.Images[i])
+		}
+		if i < len(p.Results) {
+			out.Results = append(out.Results, p.Results[i])
+		}
+	}
+	return out
 }
 
 // RecordUpdated fires vdb.record.updated from vdb.write.update.emit.
