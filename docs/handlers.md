@@ -208,7 +208,7 @@ handler.
 | `vdb.connection.opened.*` | The connection is refused; the error goes to the engine |
 | `vdb.query.received.*` | The statement fails with the error |
 | `vdb.transaction.begin.*` | The transaction is not opened |
-| `vdb.transaction.commit.*` | The commit fails |
+| `vdb.transaction.commit.*` | The commit fails and the transaction is rolled back. After `apply` (10) the commit stands; the error is still returned to the engine |
 | `vdb.write.*` | The write fails |
 | `vdb.records.source.*`, `vdb.records.merged.*` | The read fails |
 | `vdb.transaction.rollback.*` | The rollback still happens; the error is returned to the engine |

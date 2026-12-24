@@ -240,10 +240,8 @@ func (s *Session) Rollback() error {
 		return nil
 	}
 	tx := s.tx
-	_, err := s.deps().Runner.Process(points.PipelineTransactionRollback, payloads.TransactionRollbackPayload{ConnectionID: s.info.ConnID})
-	tx.Rollback()
 	s.tx = nil
-	return types.AsErrorOrNil(err)
+	return types.AsErrorOrNil(tx.Abort())
 }
 
 // Savepoint pushes a named savepoint.
@@ -261,11 +259,7 @@ func (s *Session) RollbackTo(name string) error {
 	if s.tx == nil || s.tx.Done() {
 		return nil
 	}
-	if err := s.tx.RollbackTo(name); err != nil {
-		return types.AsError(err)
-	}
-	_, err := s.deps().Runner.Process(points.PipelineTransactionRollback, payloads.TransactionRollbackPayload{ConnectionID: s.info.ConnID, Savepoint: name})
-	return types.AsErrorOrNil(err)
+	return types.AsErrorOrNil(s.tx.RollbackTo(name))
 }
 
 // Release drops a named savepoint.

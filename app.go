@@ -126,6 +126,12 @@ func (a *App) wire() {
 			payloads.TransactionCommitPayload{ConnectionID: tx.Info.ConnID, Change: cs})
 		return err
 	})
+	a.txn.SetRollback(func(tx *txn.Tx, savepoint string) error {
+		_, err := a.pipe.Process(points.PipelineTransactionRollback,
+			payloads.TransactionRollbackPayload{ConnectionID: tx.Info.ConnID, Savepoint: savepoint})
+		return err
+	})
+	a.txn.SetEmit(func(event string, payload any) { a.bus.Emit(event, payload) })
 	a.catalog.SetHooks(catalog.Hooks{
 		Loaded: func(t types.TableDef) {
 			a.bus.Emit(points.EventSchemaLoaded, schemaPayload(t))
@@ -198,7 +204,7 @@ func mustRegisterBuiltinHandlers(app *App) {
 		&txn.Handlers{M: app.txn},
 		&write.Handlers{W: app.writer, TxFor: app.sessions.Tx},
 		merge.Handlers{},
-		emit.New(),
+		&emit.Handlers{Told: app.txn.Told},
 	}
 	for _, g := range groups {
 		if err := g.Register(app.pipe.Builtin()); err != nil {

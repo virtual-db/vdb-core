@@ -13,11 +13,21 @@ import (
 
 // Handlers fires the standard vdb.* events from pipeline emit points.
 // No mutable state.
-type Handlers struct{}
+type Handlers struct {
+	// Told, when set, is called with the connection id after a transaction's
+	// committed or rolledback event was raised.
+	Told func(connID uint64)
+}
 
 // New returns a Handlers ready for registration.
 func New() *Handlers {
 	return &Handlers{}
+}
+
+func (h *Handlers) told(connID uint64) {
+	if h.Told != nil {
+		h.Told(connID)
+	}
 }
 
 // Register attaches all emit handlers to r.
@@ -104,6 +114,7 @@ func (h *Handlers) TransactionCommitted(ctx any, p any) (any, any, error) {
 		return ctx, nil, fmt.Errorf("transaction.commit.emit: %w", err)
 	}
 	hctx.Global.Bus().Emit(points.EventTransactionCommitted, payload, hctx)
+	h.told(payload.ConnectionID)
 	return ctx, payload, nil
 }
 
@@ -115,6 +126,7 @@ func (h *Handlers) TransactionRolledBack(ctx any, p any) (any, any, error) {
 		return ctx, nil, fmt.Errorf("transaction.rollback.emit: %w", err)
 	}
 	hctx.Global.Bus().Emit(points.EventTransactionRolledback, payload, hctx)
+	h.told(payload.ConnectionID)
 	return ctx, payload, nil
 }
 
