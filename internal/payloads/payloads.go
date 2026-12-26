@@ -4,7 +4,7 @@
 // out-of-process plugin round-tripped the payload through JSON.
 package payloads
 
-import "github.com/virtual-db/vdb-core/internal/types"
+import "github.com/virtual-db/vdb-core/types"
 
 // ConnectionOpenedPayload is the payload of vdb.connection.opened.
 type ConnectionOpenedPayload struct {

@@ -7,7 +7,7 @@ package delta
 
 import (
 	"github.com/tidwall/btree"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // successor returns the smallest byte string greater than every string with prefix p.

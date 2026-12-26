@@ -3,7 +3,7 @@
 package emit_test
 
 import (
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 	"sync"
 	"testing"
 	"time"

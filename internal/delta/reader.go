@@ -1,6 +1,6 @@
 package delta
 
-import "github.com/virtual-db/vdb-core/internal/types"
+import "github.com/virtual-db/vdb-core/types"
 
 // Committed returns a stable read of the committed state.
 func (s *Store) Committed() types.DeltaReader { return reader{s.Snapshot()} }

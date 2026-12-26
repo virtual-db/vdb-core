@@ -9,7 +9,7 @@ import (
 	"bytes"
 	"sync/atomic"
 
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // FormatVersion is the change set's JSON format version (D-77).

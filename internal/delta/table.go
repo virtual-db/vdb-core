@@ -14,7 +14,7 @@ import (
 	"bytes"
 
 	"github.com/tidwall/btree"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // rowSize is a row's accounted size.

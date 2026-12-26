@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Root is an immutable set of per-table trees and the commit sequence number

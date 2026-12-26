@@ -9,7 +9,7 @@ import (
 	"testing"
 
 	. "github.com/virtual-db/vdb-core/internal/delta"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 func row(img string) *types.StoredRow {

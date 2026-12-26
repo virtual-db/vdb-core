@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Hooks are called after the catalog changes, outside its lock.

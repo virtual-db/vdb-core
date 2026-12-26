@@ -11,7 +11,7 @@ import (
 	"io"
 
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // ByColumns returns a cursor over the merged rows of table t whose columns
