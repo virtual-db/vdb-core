@@ -42,7 +42,7 @@ func FromWrites(seq uint64, kind types.ChangeKind, ws []*types.Write) *types.Cha
 	}
 	put := func(t types.TableID, r *types.StoredRow) {
 		cs.Rows = append(cs.Rows, types.RowChange{Table: t, Op: types.RowPut, Image: r.Image,
-			Origin: r.Origin, SourceKey: r.SourceKey, Row: r.Row, Images: r.Images})
+			Origin: r.Origin, SourceKey: r.SourceKey, Row: r.Row, Images: r.Images, HeldKey: r.HeldKey})
 	}
 	for _, w := range ws {
 		switch w.Kind {
@@ -115,7 +115,8 @@ func ToWrites(cs *types.ChangeSet) []*types.Write {
 			continue
 		}
 		ws = append(ws, &types.Write{Kind: types.WritePut, Table: rc.Table, Row: &types.StoredRow{
-			Image: rc.Image, Row: rc.Row, Origin: rc.Origin, SourceKey: rc.SourceKey, Images: rc.Images}})
+			Image: rc.Image, Row: rc.Row, Origin: rc.Origin, SourceKey: rc.SourceKey, Images: rc.Images,
+			HeldKey: rc.HeldKey}})
 	}
 	return ws
 }

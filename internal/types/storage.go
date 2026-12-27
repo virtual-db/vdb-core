@@ -78,6 +78,10 @@ type StoredRow struct {
 	Origin    Origin     // OriginSource when it replaced a Source row
 	SourceKey SourceKey  // the Source key it replaced, when Origin is OriginSource
 	Images    []KeyImage // one per index, by IndexID; nil for indexes without images
+	// HeldKey is the identity key, as the Source encodes it, of a row VDB
+	// inserted or moved to that key. A Source row with this key stays hidden
+	// (D-33).
+	HeldKey SourceKey
 }
 
 // RowIter yields stored rows; Next returns nil at the end.
@@ -106,18 +110,24 @@ type StoredTable interface {
 	ByIdentity(r ImageRange, dir Direction) (RowIter, error)
 	ByIndex(id IndexID, r ImageRange, dir Direction) (RowIter, error)
 
-	// HiddenKeys returns every hidden Source key.
+	// HiddenKeys returns every hidden Source key: those touched, and those a
+	// changed row holds (StoredRow.HeldKey), each once.
 	HiddenKeys() ([]TouchedInfo, error)
 	// ShadowImages returns the image of every key that can hide a Source row:
 	// hidden keys that have one, and every changed row.
 	ShadowImages() ([]KeyImage, error)
 }
 
+// A Storage hides a Source row whose key is a changed row's HeldKey: Hidden
+// answers Held, and HiddenKeys and Size include the key.
+
 // Verdict says whether a row read from the Source is hidden.
 type Verdict struct {
 	Touched bool   // it was updated or deleted
 	Count   uint32 // how many identical rows were, for tables without a usable key
 	Held    bool   // a changed row holds its identity key; not looked up when Touched
+	// By is that row's identity image, when known.
+	By KeyImage
 }
 
 // Found is the answer for one identity image.

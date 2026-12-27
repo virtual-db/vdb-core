@@ -249,6 +249,9 @@ func (m *Merge) filterSourceIdx(tx *txn.Tx, d *types.TableDef, view types.Stored
 			}
 			if v.Held {
 				if m.hooks.KeyConflict != nil {
+					if v.By != nil {
+						img = v.By
+					}
 					m.hooks.KeyConflict(d.ID, img)
 				}
 				continue

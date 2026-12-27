@@ -194,7 +194,8 @@ func (w *Writer) insertOne(tx *txn.Tx, d *types.TableDef, row types.Row, ims []t
 	if err := w.checkUnique(tx, d, row, ims, nil, nil, srcDup); err != nil {
 		return err
 	}
-	dr := &types.StoredRow{Image: pk, Row: types.CloneRow(row), Origin: types.OriginDelta, Images: cloneImages(ims, pk, d)}
+	dr := &types.StoredRow{Image: pk, Row: types.CloneRow(row), Origin: types.OriginDelta, Images: cloneImages(ims, pk, d),
+		HeldKey: types.HeldKeyOf(d, row)}
 	if err := w.reserve(tx, types.RowSize(row)+64*len(ims)); err != nil {
 		return err
 	}
@@ -385,6 +386,11 @@ func (w *Writer) Update(tx *txn.Tx, t types.TableID, old types.RowRef, row types
 	default:
 		// The old row is already gone: the change set names no second removal.
 		was = nil
+	}
+	// A row VDB inserted holds its key; so does a Source row moved to another.
+	// Images, not bytes, say whether it moved: they follow the collation.
+	if nr.Origin == types.OriginDelta || len(old.PK.Image) > 0 && !bytes.Equal(newImg, old.PK.Image) || prev != nil && prev.HeldKey != nil {
+		nr.HeldKey = types.HeldKeyOf(d, row)
 	}
 	return tx.Write(&types.Write{Kind: types.WritePut, Table: t, Old: was, Row: nr, Keyless: whole, TKind: d.Kind, Version: d.Version})
 }

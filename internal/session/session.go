@@ -652,7 +652,11 @@ func (s *Session) AlterPut(t types.TableID, rows []types.Row, images [][]types.K
 		if d.Identity != types.WholeRow && int(d.Identity) < len(ims) && ims[d.Identity] != nil {
 			img = ims[d.Identity]
 		}
-		drs = append(drs, &types.StoredRow{Image: img, Row: types.CloneRow(row), Origin: ref.Origin, SourceKey: ref.SourceKey, Images: ims})
+		dr := &types.StoredRow{Image: img, Row: types.CloneRow(row), Origin: ref.Origin, SourceKey: ref.SourceKey, Images: ims}
+		if dr.Origin == types.OriginDelta {
+			dr.HeldKey = types.HeldKeyOf(&d, row)
+		}
+		drs = append(drs, dr)
 	}
 	first := s.alterPut == 0
 	s.alterPut += len(rows)

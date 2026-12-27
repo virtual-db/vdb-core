@@ -471,6 +471,7 @@ type RowChange struct {
 	SourceKey SourceKey
 	Row       Row
 	Images    []KeyImage
+	HeldKey   SourceKey // StoredRow.HeldKey
 }
 
 // TouchChange is one touched-key change.
@@ -502,4 +503,21 @@ func AsErrorOrNil(err error) error {
 		return nil
 	}
 	return AsError(err)
+}
+
+// HeldKeyOf returns the Source encoding of row's identity key, or nil for a
+// table where no Source row can be matched by it.
+func HeldKeyOf(d *TableDef, row Row) SourceKey {
+	if d.Kind != Mirrored || d.Source == nil || d.Identity == WholeRow {
+		return nil
+	}
+	cols := d.IdentityColumns()
+	vals := make([]Value, len(cols))
+	for i, c := range cols {
+		if int(c) >= len(row) || row[c].Null {
+			return nil
+		}
+		vals[i] = row[c]
+	}
+	return EncodeSourceKey(vals)
 }

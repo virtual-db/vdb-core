@@ -19,7 +19,7 @@ import (
 
 // rowSize is a row's accounted size.
 func rowSize(r *types.StoredRow) uint64 {
-	n := len(r.Image) + len(r.SourceKey) + types.RowSize(r.Row) + 48
+	n := len(r.Image) + len(r.SourceKey) + 2*len(r.HeldKey) + types.RowSize(r.Row) + 48
 	for _, im := range r.Images {
 		n += len(im) + 24
 	}
@@ -41,6 +41,12 @@ type IndexEntry struct {
 	PK  types.KeyImage
 }
 
+// heldKey is the Source key a Delta row holds, with that row's identity image.
+type heldKey struct {
+	key types.SourceKey
+	pk  types.KeyImage
+}
+
 // TableState is the per-table state of product doc 05 §2.
 type TableState struct {
 	Kind      types.TableKind
@@ -58,12 +64,14 @@ type Table struct {
 	touched    *btree.BTreeG[*Touched]
 	touchedImg *btree.BTreeG[*Touched]
 	index      map[types.IndexID]*btree.BTreeG[IndexEntry]
+	held       *btree.BTreeG[heldKey]
 	State      TableState
 }
 
 func rowLess(a, b *types.StoredRow) bool { return bytes.Compare(a.Image, b.Image) < 0 }
 func touchLess(a, b *Touched) bool       { return bytes.Compare(a.Key, b.Key) < 0 }
 func touchImgLess(a, b *Touched) bool    { return bytes.Compare(a.Image, b.Image) < 0 }
+func heldLess(a, b heldKey) bool         { return bytes.Compare(a.key, b.key) < 0 }
 func entryLess(a, b IndexEntry) bool {
 	if c := bytes.Compare(a.Img, b.Img); c != 0 {
 		return c < 0
@@ -78,6 +86,7 @@ func NewTable(kind types.TableKind, version uint64) *Table {
 		touched:    btree.NewBTreeG(touchLess),
 		touchedImg: btree.NewBTreeG(touchImgLess),
 		index:      map[types.IndexID]*btree.BTreeG[IndexEntry]{},
+		held:       btree.NewBTreeG(heldLess),
 		State:      TableState{Kind: kind, Version: version},
 	}
 }
@@ -89,6 +98,7 @@ func (t *Table) copy() *Table {
 		touched:    t.touched.Copy(),
 		touchedImg: t.touchedImg.Copy(),
 		index:      make(map[types.IndexID]*btree.BTreeG[IndexEntry], len(t.index)),
+		held:       t.held.Copy(),
 		State:      t.State,
 	}
 	for id, tr := range t.index {
@@ -169,14 +179,21 @@ func (t *Table) Len() int { return t.rows.Len() }
 func (t *Table) Detached() bool { return t.State.Detached }
 
 // Size counts the rows and the touched keys.
-func (t *Table) Size() (rows, hidden int, err error) { return t.rows.Len(), int(t.State.TouchedN), nil }
+func (t *Table) Size() (rows, hidden int, err error) {
+	return t.rows.Len(), int(t.State.TouchedN) + t.held.Len(), nil
+}
 
 // Hidden judges rows read from the Source.
 func (t *Table) Hidden(keys []types.SourceKey, images []types.KeyImage) ([]types.Verdict, error) {
 	out := make([]types.Verdict, len(keys))
 	for i := range out {
 		v := &out[i]
-		if v.Count, v.Touched = t.IsTouched(keys[i]); !v.Touched && i < len(images) && images[i] != nil {
+		if v.Count, v.Touched = t.IsTouched(keys[i]); v.Touched {
+			continue
+		}
+		if h, ok := t.held.Get(heldKey{key: keys[i]}); ok {
+			v.Held, v.By = true, h.pk
+		} else if i < len(images) && images[i] != nil {
 			v.Held = t.Holds(images[i])
 		}
 	}
@@ -215,11 +232,17 @@ func (t *Table) ShadowImages() ([]types.KeyImage, error) {
 	return out, nil
 }
 
-// HiddenKeys returns every touched key.
+// HiddenKeys returns every touched key and every key a row holds.
 func (t *Table) HiddenKeys() ([]types.TouchedInfo, error) {
 	out := make([]types.TouchedInfo, 0, t.touched.Len())
 	t.touched.Scan(func(tc *Touched) bool {
 		out = append(out, types.TouchedInfo{Key: tc.Key, Count: tc.Count})
+		return true
+	})
+	t.held.Scan(func(h heldKey) bool {
+		if _, touched := t.IsTouched(h.key); !touched {
+			out = append(out, types.TouchedInfo{Key: h.key, Count: 1})
+		}
 		return true
 	})
 	return out, nil
@@ -230,10 +253,14 @@ func (t *Table) HiddenKeys() ([]types.TouchedInfo, error) {
 func (t *Table) putRow(r *types.StoredRow) {
 	if old, ok := t.rows.Get(r); ok {
 		t.removeIndex(old)
+		t.unhold(old)
 		t.State.Bytes -= rowSize(old)
 		t.State.Rows--
 	}
 	t.rows.Set(r)
+	if r.HeldKey != nil {
+		t.held.Set(heldKey{key: r.HeldKey, pk: r.Image})
+	}
 	for i, im := range r.Images {
 		if im == nil {
 			continue
@@ -250,8 +277,19 @@ func (t *Table) delRow(img types.KeyImage) {
 		return
 	}
 	t.removeIndex(old)
+	t.unhold(old)
 	t.State.Bytes -= rowSize(old)
 	t.State.Rows--
+}
+
+// unhold drops r's hold, unless another row has taken the key since.
+func (t *Table) unhold(r *types.StoredRow) {
+	if r.HeldKey == nil {
+		return
+	}
+	if h, ok := t.held.Get(heldKey{key: r.HeldKey}); ok && bytes.Equal(h.pk, r.Image) {
+		t.held.Delete(h)
+	}
 }
 
 func (t *Table) removeIndex(r *types.StoredRow) {
@@ -294,7 +332,7 @@ func (t *Table) touch(k types.SourceKey, img types.KeyImage, delta int32) {
 
 func (t *Table) clear() {
 	fresh := NewTable(t.State.Kind, t.State.Version)
-	t.rows, t.touched, t.touchedImg, t.index = fresh.rows, fresh.touched, fresh.touchedImg, fresh.index
+	t.rows, t.touched, t.touchedImg, t.index, t.held = fresh.rows, fresh.touched, fresh.touchedImg, fresh.index, fresh.held
 	t.State.Rows, t.State.TouchedN, t.State.Bytes = 0, 0, 0
 }
 
