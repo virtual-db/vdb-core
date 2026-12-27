@@ -51,7 +51,7 @@ The framework always injects `VDB_SOCKET` into the plugin environment with the p
 
 1. Framework creates a Unix socket at a temporary path and sets `VDB_SOCKET` in the plugin's environment.
 2. Framework launches the plugin subprocess using `command` from the manifest.
-3. Plugin connects to the socket within the configured timeout (default: 10 seconds). If the plugin does not connect in time it is killed and skipped — the framework continues with remaining plugins.
+3. Plugin connects to the socket within the configured timeout (default: 10 seconds). If the plugin does not connect in time it is killed and VDB does not start.
 4. Plugin sends a single `declare` JSON-RPC 2.0 **notification** (no `id` field) immediately after connecting.
 5. Framework reads the `declare` payload and wires adapter handlers and subscriptions into the live pipeline and event bus.
 6. Framework starts a background read loop for the plugin's socket connection.
@@ -239,14 +239,14 @@ Plugins should listen for `shutdown` and exit cleanly rather than relying on `SI
 
 | Scenario | Framework behaviour |
 |---|---|
-| Plugin does not connect within timeout | Logged, plugin process killed, framework continues startup. |
-| `declare` notification is malformed or missing required fields | Logged, plugin process killed, framework continues startup. |
-| Plugin crashes during normal operation | Logged. The framework does not attempt to restart crashed plugins. |
+| Plugin cannot be started, or does not connect within the timeout | `App.Run` returns an error and VDB does not start. |
+| Manifest or `declare` is malformed, or a handler or subscription names a point or event that does not exist | `App.Run` returns an error and VDB does not start. |
+| Plugin exits, loses its connection or does not answer a call in time | VDB shuts down and `App.Run` returns the error. A plugin is never dropped or restarted: what it would have refused would be let through. |
 | `handle_pipeline_point` returns an error | Error propagates through the pipeline as if a normal handler returned it. |
 | `handle_event` fails or plugin is unreachable | Logged. Other event subscribers are still notified. |
 | `emit_event` names an undeclared event | JSON-RPC error returned to the plugin. |
 
-Crashed-plugin detection is best-effort based on socket read/write failures. There is no heartbeat mechanism.
+A lost plugin is noticed when its process exits or its connection closes. There is no heartbeat: a plugin that hangs is noticed when a pipeline call to it times out.
 
 ---
 

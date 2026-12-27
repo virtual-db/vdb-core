@@ -25,7 +25,9 @@ type pluginConn struct {
 
 	pending map[int64]chan rpcResponse
 	pendMu  sync.Mutex
-	lost    bool // the read loop exited: no reply will come
+	gone    bool // the read loop exited: no reply will come
+
+	lost func(cause error) // called when the read loop exits; may be nil
 
 	nextID atomic.Int64
 
@@ -101,7 +103,7 @@ func (c *pluginConn) sendRequest(method string, params any, timeout time.Duratio
 	ch := make(chan rpcResponse, 1)
 
 	c.pendMu.Lock()
-	if c.lost {
+	if c.gone {
 		c.pendMu.Unlock()
 		return nil, fmt.Errorf("plugin %q: connection lost", c.inst.id)
 	}
@@ -147,7 +149,7 @@ func (c *pluginConn) failPending(cause error) {
 		msg += ": " + cause.Error()
 	}
 	c.pendMu.Lock()
-	c.lost = true
+	c.gone = true
 	for id, ch := range c.pending {
 		ch <- rpcResponse{Error: &rpcError{Code: -32000, Message: msg}}
 		delete(c.pending, id)

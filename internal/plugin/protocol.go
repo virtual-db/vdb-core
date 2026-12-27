@@ -50,6 +50,9 @@ func (c *pluginConn) readLoop() {
 		slog.Warn(fmt.Sprintf("plugin %q: read loop exited with error: %v", c.inst.id, err), "pkg", "plugin")
 		_ = c.conn.Close()
 	}
+	if c.lost != nil {
+		c.lost(err)
+	}
 	c.failPending(err)
 }
 

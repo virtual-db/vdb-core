@@ -60,16 +60,15 @@ func declare(inst *pluginInstance, bus *framework.Bus, pipe *framework.Pipeline)
 	}
 }
 
-// wire registers a plugin's pipeline handlers and event subscriptions and
-// starts its inbound reader goroutine.
-func wire(inst *pluginInstance, pc *pluginConn, bus *framework.Bus, pipe *framework.Pipeline) {
+// wire registers a plugin's pipeline handlers and event subscriptions.
+func wire(inst *pluginInstance, pc *pluginConn, bus *framework.Bus, pipe *framework.Pipeline) error {
 	for _, h := range inst.declare.PipelineHandlers {
 		h := h
 		if err := pipe.Attach(h.Point, h.Priority, func(ctx any, p any) (any, any, error) {
 			result, err := pc.sendHandlePipelinePoint(h.Point, p)
 			return ctx, result, err
 		}); err != nil {
-			slog.Warn(fmt.Sprintf("plugin %q: cannot register handler at point %q: %v", inst.id, h.Point, err), "pkg", "plugin")
+			return fmt.Errorf("plugin %q: cannot register handler at point %q: %w", inst.id, h.Point, err)
 		}
 	}
 
@@ -82,9 +81,9 @@ func wire(inst *pluginInstance, pc *pluginConn, bus *framework.Bus, pipe *framew
 			}
 			return nil
 		}); err != nil {
-			slog.Warn(fmt.Sprintf("plugin %q: cannot subscribe to event %q: %v", inst.id, event, err), "pkg", "plugin")
+			return fmt.Errorf("plugin %q: cannot subscribe to event %q: %w", inst.id, event, err)
 		}
 	}
 
-	pc.start()
+	return nil
 }
