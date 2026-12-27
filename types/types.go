@@ -117,6 +117,21 @@ type ReadLocks struct {
 	// for locks other transactions hold on the row's index entries, which
 	// the row's record lock does not see (vdb-mysql-engine#6).
 	Probe func(t TableID, row Row, cols ColumnSet) error
+	// Changed, when set, is called for a row Row locked when the version the
+	// read settled on was committed after the transaction's snapshot, by
+	// another transaction: updated, deleted or new. An error fails the read.
+	// Nil reads the newest version silently. It is only called on a storage
+	// transaction that implements SnapshotChanges.
+	Changed func(t TableID) error
+}
+
+// SnapshotChanges is implemented by a StorageTx that can tell whether a row
+// changed after its snapshot. The transaction's own writes never count.
+type SnapshotChanges interface {
+	// RowChanged reports on the stored row with identity image img.
+	RowChanged(t TableID, img KeyImage) bool
+	// SourceRowChanged reports on the Source row with Source key key.
+	SourceRowChanged(t TableID, key SourceKey) bool
 }
 
 // LockKey is the lock key of a row: its Source key bytes when it has them,
@@ -278,11 +293,14 @@ const (
 	ErrSource
 	ErrKilled
 	ErrInternal
+	// ErrRecordChanged is a locking read refused because the row changed after
+	// the transaction's snapshot.
+	ErrRecordChanged
 )
 
 var codeNames = map[ErrorCode]string{
 	ErrDuplicateKey:    "duplicate key",
-	ErrLockWaitTimeout: "lock wait timeout", ErrDeadlock: "deadlock",
+	ErrLockWaitTimeout: "lock wait timeout", ErrDeadlock: "deadlock", ErrRecordChanged: "record changed",
 	ErrDeltaFull: "delta memory limit reached", ErrLockMemory: "lock memory limit reached",
 	ErrRefused: "refused", ErrSource: "source error", ErrKilled: "killed", ErrInternal: "internal error",
 }

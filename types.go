@@ -122,6 +122,7 @@ const (
 	ErrSource            = types.ErrSource
 	ErrKilled            = types.ErrKilled
 	ErrInternal          = types.ErrInternal
+	ErrRecordChanged     = types.ErrRecordChanged
 	ChangeCommit         = types.ChangeCommit
 	ChangeCaptured       = types.ChangeCaptured
 	ChangeSource         = types.ChangeSource

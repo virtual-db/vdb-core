@@ -114,7 +114,11 @@ func lockStored(tx *txn.Tx, t types.TableID, r *types.StoredRow, lk *types.ReadL
 	if err := lk.Row(t, types.LockKey(r.SourceKey, r.Image)); err != nil {
 		return nil, err
 	}
-	r, err := tx.Newest(t, r.Image)
+	img := r.Image
+	r, err := tx.Newest(t, img)
+	if err == nil && lk.Changed != nil && tx.RowChanged(t, img) {
+		err = lk.Changed(t)
+	}
 	if r == nil || err != nil {
 		return nil, err
 	}

@@ -272,6 +272,11 @@ func (m *Merge) filterSourceIdx(tx *txn.Tx, d *types.TableDef, view types.Stored
 				}
 				if hidden {
 					// Another transaction committed a change to this row after our snapshot.
+					if lk.Changed != nil && tx.SourceRowChanged(d.ID, key) {
+						if err := lk.Changed(d.ID); err != nil {
+							return types.Batch{}, nil, err
+						}
+					}
 					if r == nil {
 						continue // deleted
 					}

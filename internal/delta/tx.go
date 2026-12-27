@@ -191,6 +191,40 @@ func (t *tx) NewestFor(id types.TableID, key types.SourceKey) (bool, *types.Stor
 	return true, r, nil
 }
 
+var _ types.SnapshotChanges = (*tx)(nil)
+
+// RowChanged reports whether another transaction committed an insert, change
+// or delete of this row after the snapshot.
+func (t *tx) RowChanged(id types.TableID, img types.KeyImage) bool {
+	if t.root == nil || img == nil || t.own[id][string(img)] {
+		return false
+	}
+	get := func(tb *Table) *types.StoredRow {
+		if tb == nil {
+			return nil
+		}
+		r, _ := tb.Get(img)
+		return r
+	}
+	return get(t.root.Table(id)) != get(t.s.Snapshot().Table(id))
+}
+
+// SourceRowChanged reports whether another transaction committed a change to
+// this Source row after the snapshot.
+func (t *tx) SourceRowChanged(id types.TableID, key types.SourceKey) bool {
+	if t.root == nil || key == nil || t.ownTouch[id][string(key)] {
+		return false
+	}
+	touched := func(tb *Table) bool {
+		if tb == nil {
+			return false
+		}
+		_, ok := tb.IsTouched(key)
+		return ok
+	}
+	return !touched(t.root.Table(id)) && touched(t.s.Snapshot().Table(id))
+}
+
 // Write applies a write to the draft.
 func (t *tx) Write(w *types.Write) error {
 	t.mu.Lock()

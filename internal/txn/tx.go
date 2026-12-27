@@ -281,6 +281,18 @@ func (tx *Tx) NewestFor(t types.TableID, key types.SourceKey) (bool, *types.Stor
 	return tx.st.NewestFor(t, key)
 }
 
+// RowChanged and SourceRowChanged report a change committed after the
+// snapshot; false when the storage cannot tell.
+func (tx *Tx) RowChanged(t types.TableID, img types.KeyImage) bool {
+	c, ok := tx.st.(types.SnapshotChanges)
+	return ok && c.RowChanged(t, img)
+}
+
+func (tx *Tx) SourceRowChanged(t types.TableID, key types.SourceKey) bool {
+	c, ok := tx.st.(types.SnapshotChanges)
+	return ok && c.SourceRowChanged(t, key)
+}
+
 // ── writes ──
 
 // Write stores a write and notes it for the change set.
