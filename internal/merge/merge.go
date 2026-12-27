@@ -7,7 +7,7 @@ package merge
 
 import (
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // RecordsFunc runs vdb.records.source or vdb.records.merged on one batch. It

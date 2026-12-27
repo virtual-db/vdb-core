@@ -8,7 +8,7 @@
 package lifecycle_test
 
 import (
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 	"testing"
 
 	"github.com/virtual-db/vdb-core/internal/framework"

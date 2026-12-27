@@ -8,7 +8,7 @@ import (
 	"bytes"
 	"sync"
 
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // tx is used by its session's goroutine; mu guards the draft for

@@ -10,7 +10,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 type savepoint struct {

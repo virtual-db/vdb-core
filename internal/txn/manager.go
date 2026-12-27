@@ -13,7 +13,7 @@ import (
 	"github.com/virtual-db/vdb-core/internal/changelog"
 	"github.com/virtual-db/vdb-core/internal/payloads"
 	"github.com/virtual-db/vdb-core/internal/points"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // CommitFunc runs the vdb.transaction.commit pipeline for a change set. Its

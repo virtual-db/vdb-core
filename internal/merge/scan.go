@@ -7,7 +7,7 @@ import (
 	"io"
 
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Handle is one ScanOpen.

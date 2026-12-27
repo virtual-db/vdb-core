@@ -1,8 +1,7 @@
-// Package types holds the data types shared by every vdb-core package and by
-// the engines built on the core. The root package re-exports each one as an
-// alias (types.go), so an engine imports only github.com/virtual-db/vdb-core;
-// the types live here only so internal packages can use them without an
-// import cycle through the root package.
+// Package types holds the data types and interfaces shared by vdb-core and the
+// engines and libraries built on it. It is its own module and uses only the
+// standard library, so a library can name these types without depending on
+// vdb-core; vdb-core re-exports each one as an alias (types.go).
 package types
 
 import (

@@ -14,7 +14,7 @@ import (
 
 	"github.com/virtual-db/vdb-core/internal/merge"
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Reserver is the memory guard.

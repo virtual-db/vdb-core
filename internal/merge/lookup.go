@@ -7,7 +7,7 @@ import (
 	"io"
 
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Lookup answers keys on index idx as a cursor (Source scaling plan K1, K2):
