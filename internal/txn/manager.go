@@ -101,6 +101,8 @@ func (tx *Tx) Commit() error {
 		return nil
 	}
 	m := tx.m
+	// A statement that commits by itself has succeeded this far.
+	tx.release()
 	if !tx.Wrote() {
 		tx.Rollback()
 		return nil

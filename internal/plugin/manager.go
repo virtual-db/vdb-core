@@ -17,9 +17,10 @@ import (
 // Manager discovers plugin manifests, launches subprocesses, and owns the
 // collection of active plugin connections for the duration of the process.
 type Manager struct {
-	pluginDir string
-	plugins   []*pluginInstance
-	timeout   time.Duration
+	pluginDir   string
+	plugins     []*pluginInstance
+	timeout     time.Duration
+	callTimeout time.Duration
 }
 
 // pluginInstance represents one loaded plugin.
@@ -34,14 +35,25 @@ type pluginInstance struct {
 	done     chan struct{}
 }
 
+const defaultCallTimeout = 60 * time.Second
+
+// SetCallTimeout sets how long a pipeline call may take: zero keeps the
+// default, negative removes the limit. Called before ConnectAll.
+func (m *Manager) SetCallTimeout(d time.Duration) {
+	if d != 0 {
+		m.callTimeout = d
+	}
+}
+
 // NewManager creates a Manager that will scan pluginDir for plugins at ConnectAll time.
 func NewManager(pluginDir string, timeout time.Duration) *Manager {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
 	return &Manager{
-		pluginDir: pluginDir,
-		timeout:   timeout,
+		pluginDir:   pluginDir,
+		timeout:     timeout,
+		callTimeout: defaultCallTimeout,
 	}
 }
 

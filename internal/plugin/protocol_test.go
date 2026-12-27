@@ -6,6 +6,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/virtual-db/vdb-core/internal/framework"
 )
@@ -70,4 +71,20 @@ func TestEmitEvent_Answer(t *testing.T) {
 			t.Errorf("%s: reply %s", event, in.Text())
 		}
 	}
+}
+
+func TestPipelinePoint_HungPluginIsDisconnected(t *testing.T) {
+	c, plug, in := pipeConn(t)
+	c.callTimeout = 50 * time.Millisecond
+	go func() {
+		for in.Scan() { // reads, never answers
+		}
+	}()
+	if _, err := c.sendHandlePipelinePoint("x.y", nil); err == nil || !strings.Contains(err.Error(), "did not answer") {
+		t.Fatalf("error %v", err)
+	}
+	if _, err := c.sendHandlePipelinePoint("x.y", nil); err == nil {
+		t.Fatal("a disconnected plug-in answered")
+	}
+	_ = plug
 }

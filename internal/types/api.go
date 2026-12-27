@@ -23,6 +23,8 @@ type DriverAPI interface {
 	// Reserve asks the memory limit for room for n more bytes the engine
 	// keeps for its clients. kind names them ("lock") in vdb.limit.reached.
 	Reserve(n int, kind string) error
+	// ReserveFor is Reserve for a connection, which vdb.limit.reached names.
+	ReserveFor(conn uint64, n int, kind string) error
 
 	// Client connections and statements, as the engine observes them.
 	ConnectionOpened(connID uint64, account, addr string) error

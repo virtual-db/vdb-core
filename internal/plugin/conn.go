@@ -9,6 +9,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/virtual-db/vdb-core/internal/framework"
 )
@@ -31,6 +32,8 @@ type pluginConn struct {
 	inst   *pluginInstance
 	bus    *framework.Bus
 	events *framework.Queue // the events waiting to be sent to the plugin
+
+	callTimeout time.Duration // of a pipeline call; 0 or less for none
 }
 
 // newPluginConn constructs a pluginConn around an accepted raw connection.
@@ -89,8 +92,10 @@ func (c *pluginConn) writeMessage(v any) error {
 }
 
 // sendRequest sends a JSON-RPC request with an auto-incremented ID and blocks
-// until the matching response arrives on the pending channel.
-func (c *pluginConn) sendRequest(method string, params any) (json.RawMessage, error) {
+// until the matching response arrives on the pending channel. With a timeout,
+// a plug-in that has not answered by then is taken to be hung and is
+// disconnected, which also frees a write it is not reading.
+func (c *pluginConn) sendRequest(method string, params any, timeout time.Duration) (json.RawMessage, error) {
 	id := c.nextID.Add(1)
 
 	ch := make(chan rpcResponse, 1)
@@ -109,6 +114,14 @@ func (c *pluginConn) sendRequest(method string, params any) (json.RawMessage, er
 		Params:  params,
 		ID:      id,
 	}
+	var timedOut atomic.Bool
+	if timeout > 0 {
+		timer := time.AfterFunc(timeout, func() {
+			timedOut.Store(true)
+			_ = c.conn.Close()
+		})
+		defer timer.Stop()
+	}
 	if err := c.writeMessage(req); err != nil {
 		c.pendMu.Lock()
 		delete(c.pending, id)
@@ -117,6 +130,9 @@ func (c *pluginConn) sendRequest(method string, params any) (json.RawMessage, er
 	}
 
 	resp := <-ch
+	if resp.Error != nil && timedOut.Load() {
+		return nil, fmt.Errorf("plugin %q did not answer %s within %v; disconnected", c.inst.id, method, timeout)
+	}
 	if resp.Error != nil {
 		return nil, fmt.Errorf("plugin %q rpc error %d: %s", c.inst.id, resp.Error.Code, resp.Error.Message)
 	}

@@ -10,6 +10,8 @@
 // All sub-packages under internal/ are implementation details.
 package core
 
+import "time"
+
 // PointFunc is the handler type for all pipeline point handlers.
 //
 //	func(ctx any, payload any) (any, any, error)
@@ -22,6 +24,11 @@ type EventFunc func(ctx any, payload any) error
 // Config holds the settings the core owns. The engine fills it from its own
 // configuration; the core reads no environment variables itself.
 type Config struct {
+	// PluginCallTimeout bounds one call to a plug-in's pipeline handler. A
+	// plug-in that does not answer in time is disconnected. Zero means 60
+	// seconds; negative means no limit.
+	PluginCallTimeout time.Duration
+
 	// PluginDir is scanned one level deep for plugin manifests at start. Empty
 	// means no plugins.
 	PluginDir string

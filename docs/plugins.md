@@ -122,7 +122,7 @@ These methods are sent by the framework to the plugin over the Unix socket.
 
 ### `handle_pipeline_point` (request)
 
-Delivers a pipeline point invocation to the plugin. The plugin must send a JSON-RPC response containing the (possibly modified) payload. The framework blocks the pipeline until it receives the response; there is no timeout.
+Delivers a pipeline point invocation to the plugin. The plugin must send a JSON-RPC response containing the (possibly modified) payload. The framework blocks the pipeline until it receives the response. A plugin that has not answered within 60 seconds (`Config.PluginCallTimeout`) is disconnected, and the operation fails.
 
 **Params:**
 
@@ -153,7 +153,9 @@ Delivers a pipeline point invocation to the plugin. The plugin must send a JSON-
 }
 ```
 
-- `payload` — the (possibly rewritten) payload. Must have the same structure as the input payload.
+- `payload` — the (possibly rewritten) payload. Must have the same structure as the input payload. At
+  `vdb.write.insert` and `vdb.write.update` a handler may change values of columns that are in no index; changing a
+  key column, or the number of rows, refuses the write.
 - `error` — if non-null, a string or an object with a `message`. The operation is refused as if an in-process handler had returned an error, and `payload` is ignored.
 
 If the plugin returns a JSON-RPC error (i.e. sets the top-level `error` field of the response object), that error is also propagated through the pipeline.

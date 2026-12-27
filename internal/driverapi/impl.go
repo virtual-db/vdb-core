@@ -57,6 +57,9 @@ func (a *Impl) OnTransactionEnd(fn func(tx uint64)) { a.txn.OnEnd(fn) }
 
 // Reserve asks the memory guard for room.
 func (a *Impl) Reserve(n int, kind string) error { return a.mem.Reserve(n, kind) }
+func (a *Impl) ReserveFor(conn uint64, n int, kind string) error {
+	return a.mem.ReserveFor(conn, n, kind)
+}
 
 // ConnectionOpened runs vdb.connection.opened.
 func (a *Impl) ConnectionOpened(connID uint64, account, addr string) error {
@@ -115,3 +118,7 @@ type Runner struct{ Pipe *framework.Pipeline }
 
 // Process runs a pipeline with the current global context.
 func (r Runner) Process(name string, payload any) (any, error) { return r.Pipe.Process(name, payload) }
+
+// HasHandlers reports whether anything but the built-in handlers is attached to
+// point.
+func (r Runner) HasHandlers(point string) bool { return r.Pipe.HasHandlers(point) }

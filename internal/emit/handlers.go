@@ -16,12 +16,23 @@ import (
 type Handlers struct {
 	// Told, when set, is called with the connection id after a transaction's
 	// committed or rolledback event was raised.
+	// Hold, when set, keeps a row event until its statement has succeeded.
+	Hold func(connID uint64, raise func())
 	Told func(connID uint64)
 }
 
 // New returns a Handlers ready for registration.
 func New() *Handlers {
 	return &Handlers{}
+}
+
+// rows raises an event about written rows, holding it through Hold when set.
+func (h *Handlers) rows(connID uint64, raise func()) {
+	if h.Hold != nil {
+		h.Hold(connID, raise)
+		return
+	}
+	raise()
 }
 
 func (h *Handlers) told(connID uint64) {
@@ -141,7 +152,7 @@ func (h *Handlers) RecordInserted(ctx any, p any) (any, any, error) {
 		return ctx, nil, fmt.Errorf("write.insert.emit: %w", err)
 	}
 	if stored := storedRows(payload); len(stored.Rows) > 0 {
-		hctx.Global.Bus().Emit(points.EventRecordInserted, stored, hctx)
+		h.rows(payload.ConnectionID, func() { hctx.Global.Bus().Emit(points.EventRecordInserted, stored, hctx) })
 	}
 	return ctx, payload, nil
 }
@@ -183,7 +194,7 @@ func (h *Handlers) RecordUpdated(ctx any, p any) (any, any, error) {
 	if err != nil {
 		return ctx, nil, fmt.Errorf("write.update.emit: %w", err)
 	}
-	hctx.Global.Bus().Emit(points.EventRecordUpdated, payload, hctx)
+	h.rows(payload.ConnectionID, func() { hctx.Global.Bus().Emit(points.EventRecordUpdated, payload, hctx) })
 	return ctx, payload, nil
 }
 
@@ -194,7 +205,7 @@ func (h *Handlers) RecordDeleted(ctx any, p any) (any, any, error) {
 	if err != nil {
 		return ctx, nil, fmt.Errorf("write.delete.emit: %w", err)
 	}
-	hctx.Global.Bus().Emit(points.EventRecordDeleted, payload, hctx)
+	h.rows(payload.ConnectionID, func() { hctx.Global.Bus().Emit(points.EventRecordDeleted, payload, hctx) })
 	return ctx, payload, nil
 }
 
@@ -205,6 +216,6 @@ func (h *Handlers) TableTruncated(ctx any, p any) (any, any, error) {
 	if err != nil {
 		return ctx, nil, fmt.Errorf("write.truncate.emit: %w", err)
 	}
-	hctx.Global.Bus().Emit(points.EventTableTruncated, payload, hctx)
+	h.rows(payload.ConnectionID, func() { hctx.Global.Bus().Emit(points.EventTableTruncated, payload, hctx) })
 	return ctx, payload, nil
 }

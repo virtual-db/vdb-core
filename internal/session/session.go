@@ -21,6 +21,20 @@ import (
 // Runner runs a pipeline.
 type Runner interface {
 	Process(pipeline string, payload any) (any, error)
+	HasHandlers(point string) bool
+}
+
+// sending notes the rows of a write when a plug-in or host handler can change
+// them before they are stored.
+func (s *Session) sending(tx *txn.Tx, pipeline string, rows []types.Row) {
+	if r := s.deps().Runner; !r.HasHandlers(pipeline+".build_context") && !r.HasHandlers(pipeline+".apply") {
+		return
+	}
+	sent := make([]types.Row, len(rows))
+	for i, row := range rows {
+		sent[i] = types.CloneRow(row)
+	}
+	tx.Sending(sent)
 }
 
 // Deps are what sessions need.
@@ -400,6 +414,8 @@ func (s *Session) Insert(t types.TableID, rows []types.Row, images [][]types.Key
 		return nil, err
 	}
 	name, cols := s.tableName(tx, t)
+	s.sending(tx, points.PipelineWriteInsert, rows)
+	defer tx.Sending(nil)
 	out, err := s.deps().Runner.Process(points.PipelineWriteInsert, payloads.WriteInsertPayload{
 		ConnectionID: s.info.ConnID, Table: name, TableID: t, Columns: cols, Rows: rows, Images: images})
 	if err != nil {
@@ -422,6 +438,8 @@ func (s *Session) Update(t types.TableID, old types.RowRef, row types.Row, image
 		return err
 	}
 	name, cols := s.tableName(tx, t)
+	s.sending(tx, points.PipelineWriteUpdate, []types.Row{row})
+	defer tx.Sending(nil)
 	_, err = s.deps().Runner.Process(points.PipelineWriteUpdate, payloads.WriteUpdatePayload{
 		ConnectionID: s.info.ConnID, Table: name, TableID: t, Columns: cols, Old: old, New: row, Images: images})
 	return types.AsErrorOrNil(err)

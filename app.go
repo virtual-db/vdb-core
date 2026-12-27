@@ -93,8 +93,8 @@ func New(cfg Config) *App {
 	app.mem = memory.New(memory.Config{
 		Reserve: cfg.MemoryReserve, DeltaMaxBytes: cfg.DeltaMaxBytes,
 		DeltaBytes: func() uint64 { return app.txn.Storage().Bytes() },
-		OnRefusal: func(kind string, limit uint64) {
-			app.bus.Emit(points.EventLimitReached, payloads.LimitReachedPayload{Limit: kind, Value: limit})
+		OnRefusal: func(conn uint64, kind string, limit uint64) {
+			app.bus.Emit(points.EventLimitReached, payloads.LimitReachedPayload{Limit: kind, Value: limit, ConnectionID: conn})
 		},
 	})
 	app.seq = &changelog.Sequence{}
@@ -113,6 +113,7 @@ func New(cfg Config) *App {
 	mustRegisterBuiltinHandlers(app)
 
 	app.plugins = plugin.NewManager(cfg.PluginDir, 0)
+	app.plugins.SetCallTimeout(cfg.PluginCallTimeout)
 	app.shutdown = make(chan struct{})
 	app.serverErrCh = make(chan error, 1)
 
@@ -204,7 +205,13 @@ func mustRegisterBuiltinHandlers(app *App) {
 		&txn.Handlers{M: app.txn},
 		&write.Handlers{W: app.writer, TxFor: app.sessions.Tx},
 		merge.Handlers{},
-		&emit.Handlers{Told: app.txn.Told},
+		&emit.Handlers{Told: app.txn.Told, Hold: func(conn uint64, raise func()) {
+			if tx, ok := app.sessions.Tx(conn); ok {
+				tx.Hold(raise)
+				return
+			}
+			raise()
+		}},
 	}
 	for _, g := range groups {
 		if err := g.Register(app.pipe.Builtin()); err != nil {

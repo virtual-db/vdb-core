@@ -19,7 +19,7 @@ import (
 
 // Reserver is the memory guard.
 type Reserver interface {
-	Reserve(n int, kind string) error
+	ReserveFor(conn uint64, n int, kind string) error
 }
 
 // Writer performs writes. One per environment; safe for concurrent use.
@@ -86,11 +86,11 @@ func project(row types.Row, cols []uint16) []types.Value {
 	return out
 }
 
-func (w *Writer) reserve(n int) error {
+func (w *Writer) reserve(tx *txn.Tx, n int) error {
 	if w.mem == nil {
 		return nil
 	}
-	return w.mem.Reserve(n, "delta")
+	return w.mem.ReserveFor(tx.Info.ConnID, n, "delta")
 }
 
 // Insert inserts rows. images[i] holds the sort image of every index of row
@@ -195,7 +195,7 @@ func (w *Writer) insertOne(tx *txn.Tx, d *types.TableDef, row types.Row, ims []t
 		return err
 	}
 	dr := &types.StoredRow{Image: pk, Row: types.CloneRow(row), Origin: types.OriginDelta, Images: cloneImages(ims, pk, d)}
-	if err := w.reserve(types.RowSize(row) + 64*len(ims)); err != nil {
+	if err := w.reserve(tx, types.RowSize(row)+64*len(ims)); err != nil {
 		return err
 	}
 	return tx.Write(&types.Write{Kind: types.WritePut, Table: t, Row: dr, TKind: d.Kind, Version: d.Version})
@@ -372,7 +372,7 @@ func (w *Writer) Update(tx *txn.Tx, t types.TableID, old types.RowRef, row types
 	if err := w.checkUnique(tx, d, row, images, selfImg, old.SourceKey, false); err != nil {
 		return err
 	}
-	if err := w.reserve(types.RowSize(row) + 64*len(images)); err != nil {
+	if err := w.reserve(tx, types.RowSize(row)+64*len(images)); err != nil {
 		return err
 	}
 	nr := &types.StoredRow{Image: newImg, Row: types.CloneRow(row), Origin: types.OriginDelta, Images: cloneImages(images, newImg, d)}
@@ -400,7 +400,7 @@ func (w *Writer) Delete(tx *txn.Tx, t types.TableID, old types.RowRef) error {
 	}
 	was := replaced(d, old)
 	if old.Origin == types.OriginSource {
-		if err := w.reserve(len(was.SourceKey) + 64); err != nil {
+		if err := w.reserve(tx, len(was.SourceKey)+64); err != nil {
 			return err
 		}
 	}

@@ -100,7 +100,7 @@ func (c *pluginConn) sendHandlePipelinePoint(point string, payload any) (any, er
 	raw, err := c.sendRequest("handle_pipeline_point", pipelineParams{
 		Point:   point,
 		Payload: payload,
-	})
+	}, c.callTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +141,6 @@ func (c *pluginConn) sendHandleEvent(event string, payload any) error {
 
 // sendShutdown sends a shutdown request and waits for the plugin's ack.
 func (c *pluginConn) sendShutdown() error {
-	_, err := c.sendRequest("shutdown", struct{}{})
+	_, err := c.sendRequest("shutdown", struct{}{}, 0)
 	return err
 }

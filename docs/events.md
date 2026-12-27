@@ -4,6 +4,7 @@ VirtualDB core emits structured events over an internal event bus.
 
 ## Fundamentals
 
+- `vdb.record.*` and `vdb.table.truncated` are raised when the statement that wrote the rows has succeeded; a statement that fails raises none for the rows it undid.
 - Events are **fire-and-forget**. A subscriber error is logged but does not stop other subscribers and does not affect the emitting caller.
 - Delivery is in the background and **in order**: each plugin receives its events in the order they were raised, and so do the in-process subscribers, which share one queue. Emitting never waits for a subscriber.
 - Subscribe to an event with `app.Subscribe(name, fn EventFunc)`.

@@ -6,6 +6,8 @@ package txn
 // Package txn — tx.go
 
 import (
+	"bytes"
+
 	"github.com/virtual-db/vdb-core/internal/types"
 )
 
@@ -30,6 +32,8 @@ type Tx struct {
 
 	writes []*types.Write // in order, for the change set
 
+	held       []func()    // the statement's row events, raised when it ends
+	sent       []types.Row // the rows a write pipeline was given, while plug-ins can change them
 	stmt       *savepoint
 	savepoints []savepoint
 	ddl        []types.CatalogChange
@@ -43,6 +47,62 @@ type Tx struct {
 // Manager returns the transaction's manager.
 func (tx *Tx) Manager() *Manager { return tx.m }
 
+// Hold keeps raise, an event telling of rows the running statement wrote,
+// until the statement has succeeded: a statement rollback drops it. Outside a
+// statement it raises at once.
+func (tx *Tx) Hold(raise func()) {
+	if tx.stmt == nil || tx.done {
+		raise()
+		return
+	}
+	tx.held = append(tx.held, raise)
+}
+
+func (tx *Tx) release() {
+	held := tx.held
+	tx.held = nil
+	for _, raise := range held {
+		raise()
+	}
+}
+
+// Sending notes the rows a write pipeline is about to be given; nil ends it.
+func (tx *Tx) Sending(rows []types.Row) { tx.sent = rows }
+
+// KeysUnchanged refuses a write whose rows differ, in a column of any index,
+// from those the engine sent: the engine has already taken locks, checked
+// foreign keys and computed the key images for the values it sent.
+func (tx *Tx) KeysUnchanged(t types.TableID, rows []types.Row) error {
+	if tx.sent == nil {
+		return nil
+	}
+	refuse := func(msg string) error { return &types.Error{Code: types.ErrRefused, Table: t, Msg: msg} }
+	if len(rows) != len(tx.sent) {
+		return refuse("a plug-in may not add or remove rows of a write")
+	}
+	d, ok := tx.Def(t)
+	if !ok {
+		return nil
+	}
+	for i := range rows {
+		for _, ix := range d.Indexes {
+			for _, c := range ix.Columns {
+				var was, is types.Value
+				if int(c) < len(tx.sent[i]) {
+					was = tx.sent[i][c]
+				}
+				if int(c) < len(rows[i]) {
+					is = rows[i][c]
+				}
+				if was.Null != is.Null || !was.Null && !bytes.Equal(was.B, is.B) {
+					return refuse("a plug-in may not change a column of key '" + ix.Name + "'")
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // Begin pushes the statement savepoint and records the statement's context.
 func (tx *Tx) Begin(ctx types.StmtContext) {
 	tx.Ctx = ctx
@@ -54,6 +114,7 @@ func (tx *Tx) Begin(ctx types.StmtContext) {
 // snapshot pair is dropped so the next statement sees the latest committed state.
 func (tx *Tx) End() {
 	tx.stmt = nil
+	tx.release()
 	if tx.Ctx.Snapshot == types.PerStatement {
 		tx.dropPair()
 	}
@@ -70,6 +131,7 @@ func (tx *Tx) StmtRollback() error {
 		return err
 	}
 	tx.stmt = nil
+	tx.held = nil
 	return nil
 }
 
@@ -260,6 +322,7 @@ func (tx *Tx) Rollback() {
 		return
 	}
 	tx.done = true
+	tx.held = nil
 	tx.st.End()
 	tx.m.ended(tx.ID)
 	tx.dropPair()

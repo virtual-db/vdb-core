@@ -38,6 +38,7 @@ func (m *Manager) readDeclare(inst *pluginInstance, rawConn net.Conn, bus *frame
 	}
 	inst.declare = params
 
+	pc.callTimeout = m.callTimeout
 	return pc, nil
 }
 
