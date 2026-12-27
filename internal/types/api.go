@@ -86,6 +86,10 @@ type Session interface {
 	// and the engine deletes row by row.
 	DeleteAll(t TableID) (deleted uint64, declined bool, err error)
 
+	// TableByName is the catalog's, plus the tables this transaction has
+	// created and not yet committed (CREATE TABLE ... SELECT fills one).
+	TableByName(namespace []string, name string) (TableDef, bool)
+
 	// DDL, staged in the transaction so it commits with the engine's own DDL.
 	ApplyDDL(c CatalogChange) (TableID, error)
 	ApplySourceDDL(c CatalogChange) (TableID, error)

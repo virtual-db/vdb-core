@@ -7,6 +7,8 @@ package txn
 
 import (
 	"bytes"
+	"slices"
+	"strings"
 
 	"github.com/virtual-db/vdb-core/internal/types"
 )
@@ -346,4 +348,21 @@ func (tx *Tx) Def(id types.TableID) (types.TableDef, bool) {
 		}
 	}
 	return tx.m.catalog.Table(id)
+}
+
+// Named returns a table by name, as Catalog.TableByName does, seeing also the
+// tables this transaction created and not those it dropped.
+func (tx *Tx) Named(ns []string, name string) (types.TableDef, bool) {
+	for _, c := range tx.ddl {
+		if c.Kind == types.CreateTable && strings.EqualFold(c.Table.Name, name) &&
+			slices.EqualFunc(c.Table.Namespace, ns, strings.EqualFold) {
+			if d, ok := tx.Def(c.Table.ID); ok {
+				return d, true
+			}
+		}
+	}
+	if d, ok := tx.m.catalog.TableByName(ns, name); ok {
+		return tx.Def(d.ID)
+	}
+	return types.TableDef{}, false
 }

@@ -499,6 +499,14 @@ func (s *Session) DeleteAll(t types.TableID) (uint64, bool, error) {
 	return n, false, nil
 }
 
+// TableByName looks a table up as the open transaction sees it.
+func (s *Session) TableByName(ns []string, name string) (types.TableDef, bool) {
+	if s.tx != nil && !s.tx.Done() {
+		return s.tx.Named(ns, name)
+	}
+	return s.deps().Txn.Catalog().TableByName(ns, name)
+}
+
 // ApplyDDL stages a client DDL change.
 func (s *Session) ApplyDDL(c types.CatalogChange) (types.TableID, error) {
 	c.Source = false
