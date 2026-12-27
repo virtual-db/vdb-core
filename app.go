@@ -163,7 +163,7 @@ func (a *App) wire() {
 // than the built-in handlers is attached to it.
 func (a *App) recordsHook(pipeline, transform, emitPoint string) merge.RecordsFunc {
 	return func(tx *txn.Tx, d *types.TableDef, cols types.ColumnSet, rows []types.Row) ([]types.Row, error) {
-		if !a.pipe.HasHandlers(transform) && !a.pipe.HasHandlers(emitPoint) {
+		if !a.pipe.HasHandlers(pipeline+".build_context") && !a.pipe.HasHandlers(transform) && !a.pipe.HasHandlers(emitPoint) {
 			return rows, nil
 		}
 		names := make([]string, len(cols))

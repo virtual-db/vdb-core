@@ -30,20 +30,29 @@ type Pipeline struct {
 
 // attached counts handlers attached by anything other than the built-in groups.
 type attached struct {
-	mu sync.Mutex
-	n  map[string]int
+	mu       sync.Mutex
+	n        map[string]int
+	declared map[string]bool // pipeline names
 }
 
 // NewPipeline constructs a Pipeline. global must be a pointer to the App's global
 // field so the wrapper always reads the post-seal GlobalContext value.
 func NewPipeline(global *GlobalContext) *Pipeline {
-	return &Pipeline{reg: pipeline.NewRegistry(), global: global, ext: &attached{n: map[string]int{}}}
+	return &Pipeline{reg: pipeline.NewRegistry(), global: global, ext: &attached{n: map[string]int{}, declared: map[string]bool{}}}
 }
 
 // DeclarePipeline registers a named pipeline with its ordered point sequence on
-// the underlying registry.
-func (p *Pipeline) DeclarePipeline(name string, points []string) {
+// the underlying registry. It reports false, and changes nothing, when the name
+// is taken.
+func (p *Pipeline) DeclarePipeline(name string, points []string) bool {
+	p.ext.mu.Lock()
+	defer p.ext.mu.Unlock()
+	if p.ext.declared[name] {
+		return false
+	}
+	p.ext.declared[name] = true
 	p.reg.DeclarePipeline(name, points)
+	return true
 }
 
 // Attach attaches fn to point at priority. Returns an error if the point

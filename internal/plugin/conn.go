@@ -28,8 +28,9 @@ type pluginConn struct {
 
 	nextID atomic.Int64
 
-	inst *pluginInstance
-	bus  *framework.Bus
+	inst   *pluginInstance
+	bus    *framework.Bus
+	events *framework.Queue // the events waiting to be sent to the plugin
 }
 
 // newPluginConn constructs a pluginConn around an accepted raw connection.
@@ -45,6 +46,7 @@ func newPluginConn(conn net.Conn, inst *pluginInstance, bus *framework.Bus) *plu
 		pending: make(map[int64]chan rpcResponse),
 		inst:    inst,
 		bus:     bus,
+		events:  framework.NewQueue(),
 	}
 }
 

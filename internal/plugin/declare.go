@@ -11,10 +11,8 @@ import (
 )
 
 // readDeclare reads the opening "declare" notification from a freshly connected
-// plugin, registers all of its pipeline handlers and event subscriptions into
-// bus and pipe, and starts the inbound reader goroutine.  It returns the fully
-// initialised *pluginConn ready for use.
-func (m *Manager) readDeclare(inst *pluginInstance, rawConn net.Conn, bus *framework.Bus, pipe *framework.Pipeline) (*pluginConn, error) {
+// plugin.
+func (m *Manager) readDeclare(inst *pluginInstance, rawConn net.Conn, bus *framework.Bus) (*pluginConn, error) {
 	pc := newPluginConn(rawConn, inst, bus)
 
 	line, err := pc.readNextLine()
@@ -40,22 +38,31 @@ func (m *Manager) readDeclare(inst *pluginInstance, rawConn net.Conn, bus *frame
 	}
 	inst.declare = params
 
-	// 1. Declare plugin-owned pipelines.
-	for _, pd := range params.PipelineDeclarations {
+	return pc, nil
+}
+
+// declare registers the pipelines and events a plugin owns. Every plugin's are
+// declared before any plugin is wired, so that one may use another's whichever
+// was loaded first.
+func declare(inst *pluginInstance, bus *framework.Bus, pipe *framework.Pipeline) {
+	for _, pd := range inst.declare.PipelineDeclarations {
 		if len(pd.Points) == 0 {
 			slog.Warn(fmt.Sprintf("plugin %q: pipeline %q has no points; skipping declaration", inst.id, pd.Name), "pkg", "plugin")
 			continue
 		}
-		pipe.DeclarePipeline(pd.Name, pd.Points)
+		if !pipe.DeclarePipeline(pd.Name, pd.Points) {
+			slog.Warn(fmt.Sprintf("plugin %q: pipeline %q is already declared; skipping declaration", inst.id, pd.Name), "pkg", "plugin")
+		}
 	}
-
-	// 2. Declare plugin-owned events.
-	for _, event := range params.EventDeclarations {
+	for _, event := range inst.declare.EventDeclarations {
 		bus.DeclareEvent(event)
 	}
+}
 
-	// 3. Register pipeline handler adapters.
-	for _, h := range params.PipelineHandlers {
+// wire registers a plugin's pipeline handlers and event subscriptions and
+// starts its inbound reader goroutine.
+func wire(inst *pluginInstance, pc *pluginConn, bus *framework.Bus, pipe *framework.Pipeline) {
+	for _, h := range inst.declare.PipelineHandlers {
 		h := h
 		if err := pipe.Attach(h.Point, h.Priority, func(ctx any, p any) (any, any, error) {
 			result, err := pc.sendHandlePipelinePoint(h.Point, p)
@@ -65,10 +72,10 @@ func (m *Manager) readDeclare(inst *pluginInstance, rawConn net.Conn, bus *frame
 		}
 	}
 
-	// 4. Register event subscription adapters.
-	for _, event := range params.EventSubscriptions {
+	// One queue for all of a plugin's events, so it is told of them in order.
+	for _, event := range inst.declare.EventSubscriptions {
 		event := event
-		if err := bus.Subscribe(event, func(_ any, p any) error {
+		if err := bus.SubscribeOn(pc.events, event, func(_ any, p any) error {
 			if err := pc.sendHandleEvent(event, p); err != nil {
 				slog.Warn(fmt.Sprintf("plugin %q: handle_event %q failed: %v", inst.id, event, err), "pkg", "plugin")
 			}
@@ -78,8 +85,5 @@ func (m *Manager) readDeclare(inst *pluginInstance, rawConn net.Conn, bus *frame
 		}
 	}
 
-	// 5. Start the inbound reader goroutine.
 	pc.start()
-
-	return pc, nil
 }

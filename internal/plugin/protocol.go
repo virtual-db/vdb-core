@@ -53,40 +53,45 @@ func (c *pluginConn) readLoop() {
 	c.failPending(err)
 }
 
-// handleEmitEvent processes an emit_event request from the plugin: acks it,
-// validates the event is declared, then forwards it onto the bus.
+// handleEmitEvent processes an emit_event request from the plugin: forwards it
+// onto the bus if the plugin declared the event, and answers. A message with no
+// id is forwarded the same way and not answered.
 func (c *pluginConn) handleEmitEvent(msg rpcResponse) {
-	ack := struct {
-		JSONRPC string   `json:"jsonrpc"`
-		Result  struct{} `json:"result"`
-		ID      int64    `json:"id"`
-	}{
-		JSONRPC: "2.0",
-		ID:      *msg.ID,
+	err := c.emitDeclared(msg.Params)
+	if err != nil {
+		slog.Warn(fmt.Sprintf("plugin %q: emit_event: %v", c.inst.id, err), "pkg", "plugin")
 	}
-	if err := c.writeMessage(ack); err != nil {
-		slog.Warn(fmt.Sprintf("plugin %q: failed to ack emit_event: %v", c.inst.id, err), "pkg", "plugin")
-	}
-
-	var p emitEventParams
-	if err := json.Unmarshal(msg.Params, &p); err != nil {
-		slog.Warn(fmt.Sprintf("plugin %q: malformed emit_event params: %v", c.inst.id, err), "pkg", "plugin")
+	if msg.ID == nil {
 		return
 	}
+	reply := struct {
+		JSONRPC string    `json:"jsonrpc"`
+		Result  *struct{} `json:"result,omitempty"`
+		Error   *rpcError `json:"error,omitempty"`
+		ID      int64     `json:"id"`
+	}{JSONRPC: "2.0", ID: *msg.ID}
+	if err != nil {
+		reply.Error = &rpcError{Code: -32602, Message: err.Error()}
+	} else {
+		reply.Result = &struct{}{}
+	}
+	if err := c.writeMessage(reply); err != nil {
+		slog.Warn(fmt.Sprintf("plugin %q: failed to answer emit_event: %v", c.inst.id, err), "pkg", "plugin")
+	}
+}
 
-	allowed := false
+func (c *pluginConn) emitDeclared(params json.RawMessage) error {
+	var p emitEventParams
+	if err := json.Unmarshal(params, &p); err != nil {
+		return fmt.Errorf("malformed params: %w", err)
+	}
 	for _, name := range c.inst.declare.EventDeclarations {
 		if name == p.Event {
-			allowed = true
-			break
+			c.bus.Emit(p.Event, p.Payload)
+			return nil
 		}
 	}
-	if !allowed {
-		slog.Warn(fmt.Sprintf("plugin %q: emit_event for undeclared event %q; ignoring", c.inst.id, p.Event), "pkg", "plugin")
-		return
-	}
-
-	c.bus.Emit(p.Event, p.Payload)
+	return fmt.Errorf("undeclared event %q", p.Event)
 }
 
 // sendHandlePipelinePoint sends a handle_pipeline_point request to the plugin
@@ -103,11 +108,27 @@ func (c *pluginConn) sendHandlePipelinePoint(point string, payload any) (any, er
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, fmt.Errorf("plugin %q: unmarshal pipeline result: %w", c.inst.id, err)
 	}
+	if len(r.Error) > 0 && string(r.Error) != "null" {
+		return nil, fmt.Errorf("plugin %q: %s", c.inst.id, refusal(r.Error))
+	}
 	var out any
 	if err := json.Unmarshal(r.Payload, &out); err != nil {
 		return nil, fmt.Errorf("plugin %q: unmarshal payload: %w", c.inst.id, err)
 	}
 	return out, nil
+}
+
+// refusal is the message of a result's "error".
+func refusal(raw json.RawMessage) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return s
+	}
+	var e rpcError
+	if json.Unmarshal(raw, &e) == nil && e.Message != "" {
+		return e.Message
+	}
+	return string(raw)
 }
 
 // sendHandleEvent delivers an event notification to the plugin (fire-and-forget).

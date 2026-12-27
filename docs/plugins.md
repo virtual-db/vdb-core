@@ -111,6 +111,9 @@ Sent by the plugin exactly once, immediately after connecting. This is a JSON-RP
 }
 ```
 
+Every plugin's pipelines and events are declared before any plugin's handlers and subscriptions are attached, so a
+plugin may use another's whichever is loaded first. A pipeline name that is already declared is skipped with a warning.
+
 ---
 
 ## JSON-RPC Methods — Host → Plugin
@@ -119,14 +122,13 @@ These methods are sent by the framework to the plugin over the Unix socket.
 
 ### `handle_pipeline_point` (request)
 
-Delivers a pipeline point invocation to the plugin. The plugin must send a JSON-RPC response containing the (possibly modified) payload. The framework blocks the pipeline until it receives the response or the call times out.
+Delivers a pipeline point invocation to the plugin. The plugin must send a JSON-RPC response containing the (possibly modified) payload. The framework blocks the pipeline until it receives the response; there is no timeout.
 
 **Params:**
 
 ```
 {
   "point":   "vdb.query.received.intercept",
-  "ctx":     { ... },
   "payload": {
     "ConnectionID": 1,
     "Query":        "SELECT 1",
@@ -136,7 +138,6 @@ Delivers a pipeline point invocation to the plugin. The plugin must send a JSON-
 ```
 
 - `point` — the fully-qualified pipeline point name.
-- `ctx` — a JSON-serialised snapshot of the current pipeline context. Read-only.
 - `payload` — the pipeline payload for this point. The plugin may return a modified copy.
 
 **Response result:**
@@ -153,13 +154,13 @@ Delivers a pipeline point invocation to the plugin. The plugin must send a JSON-
 ```
 
 - `payload` — the (possibly rewritten) payload. Must have the same structure as the input payload.
-- `error` — if non-null, the error message is propagated through the pipeline as if a normal in-process handler had returned an error.
+- `error` — if non-null, a string or an object with a `message`. The operation is refused as if an in-process handler had returned an error, and `payload` is ignored.
 
 If the plugin returns a JSON-RPC error (i.e. sets the top-level `error` field of the response object), that error is also propagated through the pipeline.
 
 ### `handle_event` (notification)
 
-Delivers an event to the plugin. No response is expected or awaited. If the plugin is unreachable or slow, delivery is best-effort.
+Delivers an event to the plugin. No response is expected or awaited. A plugin receives its events one at a time, in the order they were raised, across all the events it subscribes to. Events wait in memory while the plugin is not reading; if it is unreachable they are lost.
 
 **Params:**
 
@@ -194,7 +195,7 @@ Sent once at startup immediately after connecting. See [The `declare` Notificati
 
 ### `emit_event` (request)
 
-Asks the host to emit a plugin-owned event on the framework event bus. The event name must appear in the `event_declarations` field of the plugin's `declare` payload. The framework responds once the event has been dispatched to all subscribers.
+Asks the host to emit a plugin-owned event on the framework event bus. The event name must appear in the `event_declarations` field of the plugin's `declare` payload. The framework responds once the event is queued for its subscribers.
 
 **Params:**
 
@@ -205,7 +206,7 @@ Asks the host to emit a plugin-owned event on the framework event bus. The event
 }
 ```
 
-**Response result:** empty object on success. A JSON-RPC error is returned if the event name was not declared or the framework could not dispatch it.
+**Response result:** empty object on success. A JSON-RPC error is returned if the plugin did not declare the event.
 
 ---
 

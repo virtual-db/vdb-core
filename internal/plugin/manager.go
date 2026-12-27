@@ -73,7 +73,7 @@ func (m *Manager) ConnectAll(bus *framework.Bus, pipe *framework.Pipeline) {
 			continue
 		}
 
-		pConn, err := m.readDeclare(inst, rawConn, bus, pipe)
+		pConn, err := m.readDeclare(inst, rawConn, bus)
 		if err != nil {
 			slog.Warn(fmt.Sprintf("plugin: %q declare failed: %v; closing connection and killing process", inst.id, err), "pkg", "plugin")
 			_ = rawConn.Close()
@@ -84,6 +84,13 @@ func (m *Manager) ConnectAll(bus *framework.Bus, pipe *framework.Pipeline) {
 		inst.conn = pConn
 		inst.done = make(chan struct{})
 		m.plugins = append(m.plugins, inst)
+	}
+
+	for _, inst := range m.plugins {
+		declare(inst, bus, pipe)
+	}
+	for _, inst := range m.plugins {
+		wire(inst, inst.conn, bus, pipe)
 		slog.Warn(fmt.Sprintf("plugin: %q connected (pid %d, version %s)",
 			inst.id, inst.cmd.Process.Pid, inst.manifest.Version), "pkg", "plugin")
 		go m.monitorPlugin(inst)
@@ -134,6 +141,9 @@ func (m *Manager) Shutdown() {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+
+			// Events already raised are sent before the plugin is told to stop.
+			pConn.events.Wait(m.timeout)
 
 			shutResult := make(chan error, 1)
 			go func() { shutResult <- pConn.sendShutdown() }()
