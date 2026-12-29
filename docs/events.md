@@ -1,12 +1,14 @@
 # Event Reference
 
-VirtualDB core emits structured events over an internal event bus backed by [`github.com/AnqorDX/dispatch`](https://github.com/AnqorDX/dispatch).
+VirtualDB core emits structured events over an internal event bus.
 
 ## Fundamentals
 
+- `vdb.record.*` and `vdb.table.truncated` are raised when the statement that wrote the rows has succeeded; a statement that fails raises none for the rows it undid.
 - Events are **fire-and-forget**. A subscriber error is logged but does not stop other subscribers and does not affect the emitting caller.
+- Delivery is in the background and **in order**: each plugin receives its events in the order they were raised, and so do the in-process subscribers, which share one queue. Emitting never waits for a subscriber.
 - Subscribe to an event with `app.Subscribe(name, fn EventFunc)`.
-- If the event name has not been declared, `Subscribe` logs a warning and drops the subscription silently.
+- If the event name has not been declared, `Subscribe` logs a warning and drops the subscription.
 - Declare a new event with `app.DeclareEvent(name)`.
 - Emit a declared event with `app.Emit(name, payload)`.
 
@@ -82,12 +84,12 @@ There is no requirement that custom event names begin with `vdb.`.
 
 ### Plugin declaration via JSON-RPC
 
-Plugins that run as out-of-process JSON-RPC servers must declare any events they intend to emit inside their `declare` notification payload, under the `"events"` key. The framework registers those names at plugin load time so that subsequent `emit_event` calls are accepted.
+Plugins that run as out-of-process JSON-RPC servers must declare any events they intend to emit inside their `declare` notification payload, under the `"event_declarations"` key. The framework registers those names at plugin load time so that subsequent `emit_event` calls are accepted.
 
 ```jsonc
 // declare notification payload (sent by the plugin at startup)
 {
-    "events": [
+    "event_declarations": [
         "myplugin.cache.evicted",
         "myplugin.sync.completed"
     ]
@@ -97,10 +99,10 @@ Plugins that run as out-of-process JSON-RPC servers must declare any events they
 {
     "method": "emit_event",
     "params": {
-        "name":    "myplugin.cache.evicted",
+        "event":   "myplugin.cache.evicted",
         "payload": { "Table": "orders", "KeyCount": 42 }
     }
 }
 ```
 
-If a plugin calls `emit_event` for a name it did not declare in its `declare` notification, the framework logs a warning and drops the emission.
+If a plugin calls `emit_event` for a name it did not declare in its `declare` notification, the framework drops the emission and answers with a JSON-RPC error.

@@ -1,5 +1,3 @@
-github.com/AnqorDX/dispatch v0.0.1-alpha-1 h1:CgfetYk16VQApua1MiE26IWE6UvAa9Cn4MP8FAvlCpA=
-github.com/AnqorDX/dispatch v0.0.1-alpha-1/go.mod h1:nZpRQcbjEcKCjVvXdhyKhWDlN1PHYvC87+5v+3r2FRI=
 github.com/AnqorDX/pipeline v0.0.1-alpha-1 h1:7PWNJocwRURWApi+WLn6+hLKpnNsjOJXTNOSuDl4w9s=
 github.com/AnqorDX/pipeline v0.0.1-alpha-1/go.mod h1:hGWTih2f7iKSvMk8BHAuLGIcUN7GrVzmN8l3gydnrR4=
 github.com/tidwall/btree v1.8.2 h1:mTY5iM4UTh2e80TG7RHDQQmnAY3xGNQA/DbU0olkhkA=

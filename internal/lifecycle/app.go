@@ -5,7 +5,7 @@ package lifecycle
 import (
 	"github.com/virtual-db/vdb-core/internal/framework"
 	"github.com/virtual-db/vdb-core/internal/plugin"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Server is the minimal shape lifecycle needs from the DB server.

@@ -14,13 +14,27 @@ import (
 	"github.com/virtual-db/vdb-core/internal/payloads"
 	"github.com/virtual-db/vdb-core/internal/points"
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
 	"github.com/virtual-db/vdb-core/internal/write"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Runner runs a pipeline.
 type Runner interface {
 	Process(pipeline string, payload any) (any, error)
+	HasHandlers(point string) bool
+}
+
+// sending notes the rows of a write when a plug-in or host handler can change
+// them before they are stored.
+func (s *Session) sending(tx *txn.Tx, pipeline string, rows []types.Row) {
+	if r := s.deps().Runner; !r.HasHandlers(pipeline+".build_context") && !r.HasHandlers(pipeline+".apply") {
+		return
+	}
+	sent := make([]types.Row, len(rows))
+	for i, row := range rows {
+		sent[i] = types.CloneRow(row)
+	}
+	tx.Sending(sent)
 }
 
 // Deps are what sessions need.
@@ -400,6 +414,8 @@ func (s *Session) Insert(t types.TableID, rows []types.Row, images [][]types.Key
 		return nil, err
 	}
 	name, cols := s.tableName(tx, t)
+	s.sending(tx, points.PipelineWriteInsert, rows)
+	defer tx.Sending(nil)
 	out, err := s.deps().Runner.Process(points.PipelineWriteInsert, payloads.WriteInsertPayload{
 		ConnectionID: s.info.ConnID, Table: name, TableID: t, Columns: cols, Rows: rows, Images: images})
 	if err != nil {
@@ -422,6 +438,8 @@ func (s *Session) Update(t types.TableID, old types.RowRef, row types.Row, image
 		return err
 	}
 	name, cols := s.tableName(tx, t)
+	s.sending(tx, points.PipelineWriteUpdate, []types.Row{row})
+	defer tx.Sending(nil)
 	_, err = s.deps().Runner.Process(points.PipelineWriteUpdate, payloads.WriteUpdatePayload{
 		ConnectionID: s.info.ConnID, Table: name, TableID: t, Columns: cols, Old: old, New: row, Images: images})
 	return types.AsErrorOrNil(err)
@@ -479,6 +497,14 @@ func (s *Session) DeleteAll(t types.TableID) (uint64, bool, error) {
 		return 0, false, types.AsError(err)
 	}
 	return n, false, nil
+}
+
+// TableByName looks a table up as the open transaction sees it.
+func (s *Session) TableByName(ns []string, name string) (types.TableDef, bool) {
+	if s.tx != nil && !s.tx.Done() {
+		return s.tx.Named(ns, name)
+	}
+	return s.deps().Txn.Catalog().TableByName(ns, name)
 }
 
 // ApplyDDL stages a client DDL change.
@@ -634,7 +660,11 @@ func (s *Session) AlterPut(t types.TableID, rows []types.Row, images [][]types.K
 		if d.Identity != types.WholeRow && int(d.Identity) < len(ims) && ims[d.Identity] != nil {
 			img = ims[d.Identity]
 		}
-		drs = append(drs, &types.StoredRow{Image: img, Row: types.CloneRow(row), Origin: ref.Origin, SourceKey: ref.SourceKey, Images: ims})
+		dr := &types.StoredRow{Image: img, Row: types.CloneRow(row), Origin: ref.Origin, SourceKey: ref.SourceKey, Images: ims}
+		if dr.Origin == types.OriginDelta {
+			dr.HeldKey = types.HeldKeyOf(&d, row)
+		}
+		drs = append(drs, dr)
 	}
 	first := s.alterPut == 0
 	s.alterPut += len(rows)

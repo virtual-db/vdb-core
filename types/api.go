@@ -23,6 +23,8 @@ type DriverAPI interface {
 	// Reserve asks the memory limit for room for n more bytes the engine
 	// keeps for its clients. kind names them ("lock") in vdb.limit.reached.
 	Reserve(n int, kind string) error
+	// ReserveFor is Reserve for a connection, which vdb.limit.reached names.
+	ReserveFor(conn uint64, n int, kind string) error
 
 	// Client connections and statements, as the engine observes them.
 	ConnectionOpened(connID uint64, account, addr string) error
@@ -83,6 +85,10 @@ type Session interface {
 	// the count was declined (too many shadowed keys): nothing was changed
 	// and the engine deletes row by row.
 	DeleteAll(t TableID) (deleted uint64, declined bool, err error)
+
+	// TableByName is the catalog's, plus the tables this transaction has
+	// created and not yet committed (CREATE TABLE ... SELECT fills one).
+	TableByName(namespace []string, name string) (TableDef, bool)
 
 	// DDL, staged in the transaction so it commits with the engine's own DDL.
 	ApplyDDL(c CatalogChange) (TableID, error)

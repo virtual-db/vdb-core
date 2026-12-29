@@ -1,7 +1,7 @@
 # The Delta
 
 The Delta is everything an environment changed. The merge, the write rules, the pipelines, the events and the plug-ins
-reach it only through one interface, `Storage` (`internal/types/storage.go`), so where the rows are kept is a separate
+reach it only through one interface, `Storage` (`types/storage.go`), so where the rows are kept is a separate
 matter from what they mean.
 
 ## The storage interface

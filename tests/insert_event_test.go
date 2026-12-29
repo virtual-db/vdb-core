@@ -26,9 +26,15 @@ func TestRecordInsertedOnlyStoredRows(t *testing.T) {
 	}, "vdb.record.inserted")
 	e.run()
 	s := e.session(1)
-	stmt(t, s, core.PerTransaction)
 	insert := func(refused []bool, ids ...int) {
 		t.Helper()
+		stmt(t, s, core.PerTransaction)
+		defer func() {
+			e.want("before the statement ends")
+			if err := s.StmtEnd(); err != nil {
+				t.Fatal(err)
+			}
+		}()
 		var rows []core.Row
 		var ims [][]core.KeyImage
 		for _, id := range ids {
@@ -50,4 +56,43 @@ func TestRecordInsertedOnlyStoredRows(t *testing.T) {
 	e.want("two of four rows refused", "r5 r7 ")
 	insert([]bool{true}, 5)
 	e.want("a duplicate of a stored row")
+}
+
+// A statement that is rolled back has raised no event for the rows it wrote.
+func TestNoRecordEventForARolledBackStatement(t *testing.T) {
+	e := newEventEnv(t, nil, "vdb.record.inserted")
+	e.run()
+	s := e.session(1)
+	stmt(t, s, core.PerTransaction)
+	if _, err := s.Insert(e.users, []core.Row{row(20, "x")}, [][]core.KeyImage{images(20)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.StmtRollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	e.want("a rolled back statement")
+}
+
+// A plug-in may change a row's other columns, not a column of a key.
+func TestHandlerMayNotChangeAKeyColumn(t *testing.T) {
+	for name, change := range map[string]func(r core.Row){
+		"key":     func(r core.Row) { r[0].B = []byte("99") },
+		"not key": func(r core.Row) { r[1].B = []byte("changed") },
+	} {
+		e := newEnv(t)
+		e.app.Attach("vdb.write.insert.build_context", 5, func(ctx any, p any) (any, any, error) {
+			pl := p.(payloads.WriteInsertPayload)
+			change(pl.Rows[0])
+			return ctx, pl, nil
+		})
+		s := e.session(1)
+		stmt(t, s, core.PerTransaction)
+		_, err := s.Insert(e.users, []core.Row{row(20, "x")}, [][]core.KeyImage{images(20)})
+		if refused := err != nil; refused != (name == "key") {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 }

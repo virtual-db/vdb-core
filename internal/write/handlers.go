@@ -11,7 +11,7 @@ import (
 	"github.com/virtual-db/vdb-core/internal/payloads"
 	"github.com/virtual-db/vdb-core/internal/points"
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // TxFor returns the open transaction of a connection.
@@ -63,6 +63,9 @@ func (h *Handlers) InsertApply(ctx any, p any) (any, any, error) {
 	if err != nil {
 		return ctx, nil, err
 	}
+	if err := tx.KeysUnchanged(pl.TableID, pl.Rows); err != nil {
+		return ctx, nil, err
+	}
 	res, err := h.W.Insert(tx, pl.TableID, pl.Rows, pl.Images)
 	if err != nil {
 		return ctx, nil, err
@@ -79,6 +82,9 @@ func (h *Handlers) UpdateApply(ctx any, p any) (any, any, error) {
 	}
 	tx, err := h.tx(pl.ConnectionID)
 	if err != nil {
+		return ctx, nil, err
+	}
+	if err := tx.KeysUnchanged(pl.TableID, []types.Row{pl.New}); err != nil {
 		return ctx, nil, err
 	}
 	if err := h.W.Update(tx, pl.TableID, pl.Old, pl.New, pl.Images); err != nil {

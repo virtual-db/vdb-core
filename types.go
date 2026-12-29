@@ -1,11 +1,11 @@
 // Package core — types.go
 //
 // The public types of the core (implementation plan doc 03 §3). Each is an
-// alias of internal/types, where the internal packages share them; an engine
-// imports only this package.
+// alias of the types module (./types), which libraries that must not depend on
+// the core import instead; an engine built on the core imports only this package.
 package core
 
-import "github.com/virtual-db/vdb-core/internal/types"
+import "github.com/virtual-db/vdb-core/types"
 
 // Types.
 type (
@@ -122,6 +122,7 @@ const (
 	ErrSource            = types.ErrSource
 	ErrKilled            = types.ErrKilled
 	ErrInternal          = types.ErrInternal
+	ErrRecordChanged     = types.ErrRecordChanged
 	ChangeCommit         = types.ChangeCommit
 	ChangeCaptured       = types.ChangeCaptured
 	ChangeSource         = types.ChangeSource

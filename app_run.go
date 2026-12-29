@@ -35,7 +35,9 @@ func (a *App) Run() error {
 	}
 
 	// Step 2: Connect all plugins.
-	a.plugins.ConnectAll(a.bus, a.pipe)
+	if err := a.plugins.ConnectAll(a.bus, a.pipe); err != nil {
+		return fmt.Errorf("core: %w", err)
+	}
 
 	// Step 3: vdb.server.start — configure and launch the server goroutine.
 	if _, err := a.global.Pipeline().Process(points.PipelineServerStart, nil); err != nil {
@@ -48,6 +50,10 @@ func (a *App) Run() error {
 	defer signal.Stop(sigCh)
 
 	select {
+	case err := <-a.plugins.Failed():
+		slog.Error(fmt.Sprintf("core: %v; stopping", err), "pkg", "core")
+		a.Stop()
+		return fmt.Errorf("core: plug-in failed: %w", err)
 	case err := <-a.serverErrCh:
 		a.Stop()
 		if err != nil {

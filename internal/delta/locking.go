@@ -3,7 +3,7 @@ package delta
 import (
 	"bytes"
 
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // lockingView is the view of a locking read when a commit changed the table

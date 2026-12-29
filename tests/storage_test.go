@@ -117,9 +117,8 @@ func (l listReader) Rows(t core.TableID, fn func(core.DeltaRowInfo) bool) {
 }
 
 func (l listReader) Touched(t core.TableID, fn func(core.TouchedInfo) bool) {
-	keys, _ := play(t, l).HiddenKeys()
-	for _, k := range keys {
-		if !fn(k) {
+	for k, n := range play(t, l).hidden {
+		if !fn(core.TouchedInfo{Table: t, Key: core.SourceKey(k), Count: n}) {
 			return
 		}
 	}
@@ -299,13 +298,27 @@ func play(id core.TableID, lists ...[]*core.Write) *listTable {
 }
 
 func (t *listTable) Detached() bool          { return t.detached }
-func (t *listTable) Size() (int, int, error) { return len(t.rows), len(t.hidden), nil }
+func (t *listTable) Size() (int, int, error) { return len(t.rows), len(t.hidden) + len(t.held()), nil }
+
+// held returns the identity image of each row holding a Source key no write hid.
+func (t *listTable) held() map[string]core.KeyImage {
+	out := map[string]core.KeyImage{}
+	for _, r := range t.rows {
+		if _, ok := t.hidden[string(r.HeldKey)]; r.HeldKey != nil && !ok {
+			out[string(r.HeldKey)] = r.Image
+		}
+	}
+	return out
+}
 
 func (t *listTable) Hidden(keys []core.SourceKey, images []core.KeyImage) ([]core.Verdict, error) {
 	out := make([]core.Verdict, len(keys))
+	held := t.held()
 	for i, k := range keys {
 		out[i].Count, out[i].Touched = t.hidden[string(k)]
-		if i < len(images) && images[i] != nil {
+		if img, ok := held[string(k)]; ok {
+			out[i].Held, out[i].By = true, img
+		} else if i < len(images) && images[i] != nil {
 			out[i].Held = t.rows[string(images[i])] != nil
 		}
 	}
@@ -332,6 +345,9 @@ func (t *listTable) Find(keys []core.Key) ([]core.Found, error) {
 func (t *listTable) HiddenKeys() (out []core.TouchedInfo, _ error) {
 	for k, n := range t.hidden {
 		out = append(out, core.TouchedInfo{Key: core.SourceKey(k), Count: n})
+	}
+	for k := range t.held() {
+		out = append(out, core.TouchedInfo{Key: core.SourceKey(k), Count: 1})
 	}
 	return out, nil
 }

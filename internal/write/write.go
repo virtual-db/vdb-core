@@ -14,12 +14,12 @@ import (
 
 	"github.com/virtual-db/vdb-core/internal/merge"
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Reserver is the memory guard.
 type Reserver interface {
-	Reserve(n int, kind string) error
+	ReserveFor(conn uint64, n int, kind string) error
 }
 
 // Writer performs writes. One per environment; safe for concurrent use.
@@ -86,11 +86,11 @@ func project(row types.Row, cols []uint16) []types.Value {
 	return out
 }
 
-func (w *Writer) reserve(n int) error {
+func (w *Writer) reserve(tx *txn.Tx, n int) error {
 	if w.mem == nil {
 		return nil
 	}
-	return w.mem.Reserve(n, "delta")
+	return w.mem.ReserveFor(tx.Info.ConnID, n, "delta")
 }
 
 // Insert inserts rows. images[i] holds the sort image of every index of row
@@ -194,8 +194,9 @@ func (w *Writer) insertOne(tx *txn.Tx, d *types.TableDef, row types.Row, ims []t
 	if err := w.checkUnique(tx, d, row, ims, nil, nil, srcDup); err != nil {
 		return err
 	}
-	dr := &types.StoredRow{Image: pk, Row: types.CloneRow(row), Origin: types.OriginDelta, Images: cloneImages(ims, pk, d)}
-	if err := w.reserve(types.RowSize(row) + 64*len(ims)); err != nil {
+	dr := &types.StoredRow{Image: pk, Row: types.CloneRow(row), Origin: types.OriginDelta, Images: cloneImages(ims, pk, d),
+		HeldKey: types.HeldKeyOf(d, row)}
+	if err := w.reserve(tx, types.RowSize(row)+64*len(ims)); err != nil {
 		return err
 	}
 	return tx.Write(&types.Write{Kind: types.WritePut, Table: t, Row: dr, TKind: d.Kind, Version: d.Version})
@@ -372,7 +373,7 @@ func (w *Writer) Update(tx *txn.Tx, t types.TableID, old types.RowRef, row types
 	if err := w.checkUnique(tx, d, row, images, selfImg, old.SourceKey, false); err != nil {
 		return err
 	}
-	if err := w.reserve(types.RowSize(row) + 64*len(images)); err != nil {
+	if err := w.reserve(tx, types.RowSize(row)+64*len(images)); err != nil {
 		return err
 	}
 	nr := &types.StoredRow{Image: newImg, Row: types.CloneRow(row), Origin: types.OriginDelta, Images: cloneImages(images, newImg, d)}
@@ -385,6 +386,11 @@ func (w *Writer) Update(tx *txn.Tx, t types.TableID, old types.RowRef, row types
 	default:
 		// The old row is already gone: the change set names no second removal.
 		was = nil
+	}
+	// A row VDB inserted holds its key; so does a Source row moved to another.
+	// Images, not bytes, say whether it moved: they follow the collation.
+	if nr.Origin == types.OriginDelta || len(old.PK.Image) > 0 && !bytes.Equal(newImg, old.PK.Image) || prev != nil && prev.HeldKey != nil {
+		nr.HeldKey = types.HeldKeyOf(d, row)
 	}
 	return tx.Write(&types.Write{Kind: types.WritePut, Table: t, Old: was, Row: nr, Keyless: whole, TKind: d.Kind, Version: d.Version})
 }
@@ -400,7 +406,7 @@ func (w *Writer) Delete(tx *txn.Tx, t types.TableID, old types.RowRef) error {
 	}
 	was := replaced(d, old)
 	if old.Origin == types.OriginSource {
-		if err := w.reserve(len(was.SourceKey) + 64); err != nil {
+		if err := w.reserve(tx, len(was.SourceKey)+64); err != nil {
 			return err
 		}
 	}

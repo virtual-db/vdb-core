@@ -8,7 +8,7 @@ import (
 	"testing"
 
 	. "github.com/virtual-db/vdb-core/internal/catalog"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 func def(name string) types.TableDef {

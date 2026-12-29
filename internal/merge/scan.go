@@ -7,7 +7,7 @@ import (
 	"io"
 
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Handle is one ScanOpen.
@@ -249,6 +249,9 @@ func (m *Merge) filterSourceIdx(tx *txn.Tx, d *types.TableDef, view types.Stored
 			}
 			if v.Held {
 				if m.hooks.KeyConflict != nil {
+					if v.By != nil {
+						img = v.By
+					}
 					m.hooks.KeyConflict(d.ID, img)
 				}
 				continue
@@ -269,6 +272,11 @@ func (m *Merge) filterSourceIdx(tx *txn.Tx, d *types.TableDef, view types.Stored
 				}
 				if hidden {
 					// Another transaction committed a change to this row after our snapshot.
+					if lk.Changed != nil && tx.SourceRowChanged(d.ID, key) {
+						if err := lk.Changed(d.ID); err != nil {
+							return types.Batch{}, nil, err
+						}
+					}
 					if r == nil {
 						continue // deleted
 					}

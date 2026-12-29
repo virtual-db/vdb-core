@@ -15,7 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/virtual-db/vdb-core/internal/types"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Paths are the files the guard reads; tests replace them with fixtures.
@@ -39,7 +39,7 @@ type Config struct {
 	Probe         types.MemoryProbe
 	DeltaBytes    func() uint64 // the Delta's accounted size, for the fixed cap
 	Paths         Paths
-	OnRefusal     func(kind string, limit uint64)
+	OnRefusal     func(conn uint64, kind string, limit uint64)
 }
 
 // Guard decides whether memory may grow. Safe for concurrent use.
@@ -116,13 +116,16 @@ func Available(p Paths) uint64 {
 
 // Reserve asks for room for n more bytes. kind names what grows ("delta" or
 // "lock") for the refusal event. It returns nil, or the refusal reason.
-func (g *Guard) Reserve(n int, kind string) error {
+func (g *Guard) Reserve(n int, kind string) error { return g.ReserveFor(0, n, kind) }
+
+// ReserveFor is Reserve for a connection, which the refusal event names.
+func (g *Guard) ReserveFor(conn uint64, n int, kind string) error {
 	if g == nil {
 		return nil
 	}
 	if g.cfg.DeltaMaxBytes > 0 && kind == "delta" && g.cfg.DeltaBytes != nil {
 		if g.cfg.DeltaBytes()+uint64(n) > g.cfg.DeltaMaxBytes {
-			return g.refuse(kind, g.cfg.DeltaMaxBytes)
+			return g.refuse(conn, kind, g.cfg.DeltaMaxBytes)
 		}
 	}
 	if g.ceiling == 0 || g.cfg.Probe == nil {
@@ -141,15 +144,15 @@ func (g *Guard) Reserve(n int, kind string) error {
 	g.sinceRead += int64(n)
 	if g.lastRSS+uint64(g.sinceRead) > g.ceiling {
 		g.sinceRead -= int64(n)
-		return g.refuse(kind, g.ceiling)
+		return g.refuse(conn, kind, g.ceiling)
 	}
 	return nil
 }
 
-func (g *Guard) refuse(kind string, limit uint64) error {
+func (g *Guard) refuse(conn uint64, kind string, limit uint64) error {
 	g.refusals.Add(1)
 	if g.cfg.OnRefusal != nil {
-		g.cfg.OnRefusal(kind, limit)
+		g.cfg.OnRefusal(conn, kind, limit)
 	}
 	code := types.ErrDeltaFull
 	if kind == "lock" {

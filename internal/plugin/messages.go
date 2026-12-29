@@ -43,6 +43,9 @@ type pipelineParams struct {
 
 type pipelineResult struct {
 	Payload json.RawMessage `json:"payload"`
+	// Error, when not null, refuses the operation: a message, or an object
+	// with a "message".
+	Error json.RawMessage `json:"error,omitempty"`
 }
 
 type eventParams struct {

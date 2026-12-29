@@ -18,8 +18,8 @@ import (
 	"github.com/virtual-db/vdb-core/internal/points"
 	"github.com/virtual-db/vdb-core/internal/session"
 	"github.com/virtual-db/vdb-core/internal/txn"
-	"github.com/virtual-db/vdb-core/internal/types"
 	"github.com/virtual-db/vdb-core/internal/write"
+	"github.com/virtual-db/vdb-core/types"
 )
 
 // Compile-time check: driverapi.Impl must satisfy the root DriverAPI interface.
@@ -93,8 +93,8 @@ func New(cfg Config) *App {
 	app.mem = memory.New(memory.Config{
 		Reserve: cfg.MemoryReserve, DeltaMaxBytes: cfg.DeltaMaxBytes,
 		DeltaBytes: func() uint64 { return app.txn.Storage().Bytes() },
-		OnRefusal: func(kind string, limit uint64) {
-			app.bus.Emit(points.EventLimitReached, payloads.LimitReachedPayload{Limit: kind, Value: limit})
+		OnRefusal: func(conn uint64, kind string, limit uint64) {
+			app.bus.Emit(points.EventLimitReached, payloads.LimitReachedPayload{Limit: kind, Value: limit, ConnectionID: conn})
 		},
 	})
 	app.seq = &changelog.Sequence{}
@@ -113,6 +113,7 @@ func New(cfg Config) *App {
 	mustRegisterBuiltinHandlers(app)
 
 	app.plugins = plugin.NewManager(cfg.PluginDir, 0)
+	app.plugins.SetCallTimeout(cfg.PluginCallTimeout)
 	app.shutdown = make(chan struct{})
 	app.serverErrCh = make(chan error, 1)
 
@@ -163,7 +164,7 @@ func (a *App) wire() {
 // than the built-in handlers is attached to it.
 func (a *App) recordsHook(pipeline, transform, emitPoint string) merge.RecordsFunc {
 	return func(tx *txn.Tx, d *types.TableDef, cols types.ColumnSet, rows []types.Row) ([]types.Row, error) {
-		if !a.pipe.HasHandlers(transform) && !a.pipe.HasHandlers(emitPoint) {
+		if !a.pipe.HasHandlers(pipeline+".build_context") && !a.pipe.HasHandlers(transform) && !a.pipe.HasHandlers(emitPoint) {
 			return rows, nil
 		}
 		names := make([]string, len(cols))
@@ -204,7 +205,13 @@ func mustRegisterBuiltinHandlers(app *App) {
 		&txn.Handlers{M: app.txn},
 		&write.Handlers{W: app.writer, TxFor: app.sessions.Tx},
 		merge.Handlers{},
-		&emit.Handlers{Told: app.txn.Told},
+		&emit.Handlers{Told: app.txn.Told, Hold: func(conn uint64, raise func()) {
+			if tx, ok := app.sessions.Tx(conn); ok {
+				tx.Hold(raise)
+				return
+			}
+			raise()
+		}},
 	}
 	for _, g := range groups {
 		if err := g.Register(app.pipe.Builtin()); err != nil {

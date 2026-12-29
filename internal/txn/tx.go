@@ -6,7 +6,11 @@ package txn
 // Package txn — tx.go
 
 import (
-	"github.com/virtual-db/vdb-core/internal/types"
+	"bytes"
+	"slices"
+	"strings"
+
+	"github.com/virtual-db/vdb-core/types"
 )
 
 type savepoint struct {
@@ -30,6 +34,8 @@ type Tx struct {
 
 	writes []*types.Write // in order, for the change set
 
+	held       []func()    // the statement's row events, raised when it ends
+	sent       []types.Row // the rows a write pipeline was given, while plug-ins can change them
 	stmt       *savepoint
 	savepoints []savepoint
 	ddl        []types.CatalogChange
@@ -43,6 +49,62 @@ type Tx struct {
 // Manager returns the transaction's manager.
 func (tx *Tx) Manager() *Manager { return tx.m }
 
+// Hold keeps raise, an event telling of rows the running statement wrote,
+// until the statement has succeeded: a statement rollback drops it. Outside a
+// statement it raises at once.
+func (tx *Tx) Hold(raise func()) {
+	if tx.stmt == nil || tx.done {
+		raise()
+		return
+	}
+	tx.held = append(tx.held, raise)
+}
+
+func (tx *Tx) release() {
+	held := tx.held
+	tx.held = nil
+	for _, raise := range held {
+		raise()
+	}
+}
+
+// Sending notes the rows a write pipeline is about to be given; nil ends it.
+func (tx *Tx) Sending(rows []types.Row) { tx.sent = rows }
+
+// KeysUnchanged refuses a write whose rows differ, in a column of any index,
+// from those the engine sent: the engine has already taken locks, checked
+// foreign keys and computed the key images for the values it sent.
+func (tx *Tx) KeysUnchanged(t types.TableID, rows []types.Row) error {
+	if tx.sent == nil {
+		return nil
+	}
+	refuse := func(msg string) error { return &types.Error{Code: types.ErrRefused, Table: t, Msg: msg} }
+	if len(rows) != len(tx.sent) {
+		return refuse("a plug-in may not add or remove rows of a write")
+	}
+	d, ok := tx.Def(t)
+	if !ok {
+		return nil
+	}
+	for i := range rows {
+		for _, ix := range d.Indexes {
+			for _, c := range ix.Columns {
+				var was, is types.Value
+				if int(c) < len(tx.sent[i]) {
+					was = tx.sent[i][c]
+				}
+				if int(c) < len(rows[i]) {
+					is = rows[i][c]
+				}
+				if was.Null != is.Null || !was.Null && !bytes.Equal(was.B, is.B) {
+					return refuse("a plug-in may not change a column of key '" + ix.Name + "'")
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // Begin pushes the statement savepoint and records the statement's context.
 func (tx *Tx) Begin(ctx types.StmtContext) {
 	tx.Ctx = ctx
@@ -54,6 +116,7 @@ func (tx *Tx) Begin(ctx types.StmtContext) {
 // snapshot pair is dropped so the next statement sees the latest committed state.
 func (tx *Tx) End() {
 	tx.stmt = nil
+	tx.release()
 	if tx.Ctx.Snapshot == types.PerStatement {
 		tx.dropPair()
 	}
@@ -70,6 +133,7 @@ func (tx *Tx) StmtRollback() error {
 		return err
 	}
 	tx.stmt = nil
+	tx.held = nil
 	return nil
 }
 
@@ -217,6 +281,18 @@ func (tx *Tx) NewestFor(t types.TableID, key types.SourceKey) (bool, *types.Stor
 	return tx.st.NewestFor(t, key)
 }
 
+// RowChanged and SourceRowChanged report a change committed after the
+// snapshot; false when the storage cannot tell.
+func (tx *Tx) RowChanged(t types.TableID, img types.KeyImage) bool {
+	c, ok := tx.st.(types.SnapshotChanges)
+	return ok && c.RowChanged(t, img)
+}
+
+func (tx *Tx) SourceRowChanged(t types.TableID, key types.SourceKey) bool {
+	c, ok := tx.st.(types.SnapshotChanges)
+	return ok && c.SourceRowChanged(t, key)
+}
+
 // ── writes ──
 
 // Write stores a write and notes it for the change set.
@@ -260,6 +336,7 @@ func (tx *Tx) Rollback() {
 		return
 	}
 	tx.done = true
+	tx.held = nil
 	tx.st.End()
 	tx.m.ended(tx.ID)
 	tx.dropPair()
@@ -283,4 +360,21 @@ func (tx *Tx) Def(id types.TableID) (types.TableDef, bool) {
 		}
 	}
 	return tx.m.catalog.Table(id)
+}
+
+// Named returns a table by name, as Catalog.TableByName does, seeing also the
+// tables this transaction created and not those it dropped.
+func (tx *Tx) Named(ns []string, name string) (types.TableDef, bool) {
+	for _, c := range tx.ddl {
+		if c.Kind == types.CreateTable && strings.EqualFold(c.Table.Name, name) &&
+			slices.EqualFunc(c.Table.Namespace, ns, strings.EqualFold) {
+			if d, ok := tx.Def(c.Table.ID); ok {
+				return d, true
+			}
+		}
+	}
+	if d, ok := tx.m.catalog.TableByName(ns, name); ok {
+		return tx.Def(d.ID)
+	}
+	return types.TableDef{}, false
 }
